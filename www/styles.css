@@ -1,0 +1,237 @@
+/* =============================================================================
+ * File: www/styles.css
+ * Purpose: Custom CSS for ASU Event Manager — brand overrides, scanner UI,
+ *          badge designer, and animation helpers
+ * Author: ASU SoMSS
+ * Last Modified: May 2026
+ * ============================================================================= */
+
+/* -- ASU Brand Variables ---------------------------------------------------- */
+
+:root {
+  --asu-maroon: #8C1D40;
+  --asu-gold: #FFC627;
+  --asu-dark: #191919;
+  --asu-gray: #747474;
+  --asu-light: #F5F5F5;
+  --status-success: #28A745;
+  --status-warning: #FFC107;
+  --status-danger: #DC3545;
+  --status-info: #17A2B8;
+}
+
+/* -- Active Event Bar ------------------------------------------------------- */
+
+#active-event-bar {
+  font-size: 0.875rem;
+  border-bottom: 2px solid var(--asu-gold);
+}
+
+#active-event-name {
+  color: var(--asu-gold) !important;
+  font-weight: 600;
+}
+
+/* -- Card styling ----------------------------------------------------------- */
+
+.card {
+  border: 1px solid #dee2e6;
+  border-radius: 0.5rem;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  transition: box-shadow 0.2s ease;
+}
+
+.card:hover {
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+}
+
+/* -- KPI Cards (Reports & Scanner) ------------------------------------------ */
+
+.card.text-center.p-3 {
+  min-height: 110px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* -- Button hover states ---------------------------------------------------- */
+
+.btn {
+  transition: all 0.15s ease;
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+
+.btn:active {
+  transform: translateY(0);
+  box-shadow: none;
+}
+
+.btn-outline-danger:hover {
+  box-shadow: 0 2px 6px rgba(220, 53, 69, 0.3);
+}
+
+.btn-outline-success:hover {
+  box-shadow: 0 2px 6px rgba(40, 167, 69, 0.3);
+}
+
+/* -- Scanner Module --------------------------------------------------------- */
+
+.scanner-panel {
+  min-height: 280px;
+}
+
+.scanner-input input {
+  font-size: 1.25rem;
+  padding: 0.75rem 1rem;
+  border: 2px solid var(--asu-maroon);
+  border-radius: 0.5rem;
+  text-align: center;
+}
+
+.scanner-input input:focus {
+  border-color: var(--asu-gold);
+  box-shadow: 0 0 0 0.2rem rgba(255, 198, 39, 0.35);
+}
+
+/* Scanner result cards */
+.scan-result {
+  padding: 1rem 1.25rem;
+  border-radius: 0.5rem;
+  margin-top: 1rem;
+  animation: scanFadeIn 0.3s ease;
+}
+
+.scan-result-success {
+  background-color: #d4edda;
+  border: 1px solid var(--status-success);
+  color: #155724;
+}
+
+.scan-result-success .scan-result-name {
+  font-size: 1.8rem;
+  font-weight: 700;
+}
+
+.scan-result-duplicate {
+  background-color: #fff3cd;
+  border: 1px solid var(--status-warning);
+  color: #856404;
+}
+
+.scan-result-not-found {
+  background-color: #f8d7da;
+  border: 1px solid var(--status-danger);
+  color: #721c24;
+}
+
+/* -- Badge Designer --------------------------------------------------------- */
+
+.badge-canvas-container {
+  border-radius: 0.5rem;
+  overflow: hidden;
+  position: relative;
+}
+
+.badge-single {
+  font-family: Arial, Helvetica, sans-serif;
+  box-sizing: border-box;
+}
+
+/* Compact field controls in badge settings */
+#mod_id_designer-bg_color,
+#mod_id_designer-name_color,
+#mod_id_designer-team_color,
+#mod_id_designer-event_color,
+#mod_id_designer-custom_color,
+#mod_id_designer-asu_id_color {
+  font-family: monospace;
+  max-width: 120px;
+}
+
+/* Draggable badge fields (mousemove drag) */
+.draggable-field {
+  position: absolute;
+  cursor: grab;
+  user-select: none;
+  padding: 2px 4px;
+  border: 1.5px dashed #aaa;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.draggable-field:hover {
+  border-color: #8C1D40;
+}
+
+/* Badge canvas for drag positioning */
+.badge-canvas-inner {
+  position: relative;
+  width: 500px;
+  height: 315px;
+  overflow: hidden;
+}
+
+/* Badge preview student selector in card header */
+.card-header .shiny-input-container {
+  margin-bottom: 0;
+}
+
+/* -- Status badges ---------------------------------------------------------- */
+
+.badge-checked-in {
+  background-color: var(--status-success);
+  color: #fff;
+}
+
+.badge-not-checked-in {
+  background-color: var(--asu-gray);
+  color: #fff;
+}
+
+/* -- Animations ------------------------------------------------------------- */
+
+@keyframes scanFadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeOut {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+
+.fade-out {
+  animation: fadeOut 0.5s ease forwards;
+}
+
+/* -- Responsive tweaks ------------------------------------------------------ */
+
+@media (max-width: 768px) {
+  .scanner-panel {
+    margin-bottom: 1rem;
+  }
+}
+
+/* -- Print styles (for badge printing via Ctrl+P) --------------------------- */
+
+@media print {
+  .navbar, #active-event-bar, .btn, .dataTables_wrapper .dataTables_filter,
+  .dataTables_wrapper .dataTables_info, .dataTables_wrapper .dataTables_paginate {
+    display: none !important;
+  }
+
+  body {
+    margin: 0;
+    padding: 0;
+  }
+}

@@ -1,0 +1,8 @@
+*.json
+.Renviron
+data/app.db
+renv/library/
+*.Rproj.user
+data/backups/
+.DS_Store
+www/badges_*.html

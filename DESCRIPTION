@@ -1,0 +1,25 @@
+Package: asuEventManager
+Title: ASU SoMSS Event Manager
+Version: 1.0.0
+Description: Event management system for ASU School of Mathematical & Statistical Sciences.
+    Supports event CRUD, student registration with QR codes, dual USB barcode scanner
+    check-in, badge design and printing (Avery 5395), and real-time analytics.
+Authors@R: person("ASU SoMSS", role = c("aut", "cre"))
+License: MIT
+Encoding: UTF-8
+Imports:
+    shiny,
+    bslib,
+    shinyjs,
+    googlesheets4,
+    DT,
+    dplyr,
+    readr,
+    openxlsx,
+    ggplot2,
+    htmltools,
+    jsonlite,
+    lubridate,
+    qrcode,
+    base64enc,
+    later
