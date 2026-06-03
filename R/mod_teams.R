@@ -297,17 +297,28 @@ mod_teams_server <- function(id, active_event) {
       }
 
       selected <- df[selected_rows, , drop = FALSE]
+      total <- nrow(selected)
       success <- 0L
-      for (i in seq_len(nrow(selected))) {
+      for (i in seq_len(total)) {
         ok <- update_student_team(selected$id[i], new_name)
         if (ok) success <- success + 1L
       }
 
       shiny::removeModal()
-      shiny::showNotification(
-        paste0("Moved ", success, " student(s) to \"", new_name, "\"."),
-        type = "message", duration = 4
-      )
+
+      failed <- total - success
+      if (failed == 0L) {
+        shiny::showNotification(
+          paste0("Moved ", success, " student(s) to \"", new_name, "\"."),
+          type = "message", duration = 4
+        )
+      } else {
+        shiny::showNotification(
+          paste0("Moved ", success, " of ", total, " student(s) to \"",
+                 new_name, "\". ", failed, " failed — check connection."),
+          type = "warning", duration = 6
+        )
+      }
       force_refresh()
     })
 
@@ -408,14 +419,31 @@ mod_teams_server <- function(id, active_event) {
 
       evt <- active_event()
       team_name <- df$team[selected_row]
+      expected <- df$registered[selected_row]
       count <- dissolve_team(event_id = evt$id, team_name = team_name)
 
       shiny::removeModal()
-      shiny::showNotification(
-        paste0("Team \"", team_name, "\" dissolved \u2014 ",
-               count, " student(s) now unassigned."),
-        type = "message", duration = 4
-      )
+
+      if (count == 0L && expected > 0L) {
+        shiny::showNotification(
+          paste0("Failed to dissolve team \"", team_name,
+                 "\". Check your connection and try again."),
+          type = "error", duration = 5
+        )
+      } else if (count < expected) {
+        shiny::showNotification(
+          paste0("Team \"", team_name, "\" partially dissolved \u2014 ",
+                 count, " of ", expected,
+                 " student(s) updated. Some updates may have failed."),
+          type = "warning", duration = 5
+        )
+      } else {
+        shiny::showNotification(
+          paste0("Team \"", team_name, "\" dissolved \u2014 ",
+                 count, " student(s) now unassigned."),
+          type = "message", duration = 4
+        )
+      }
       force_refresh()
     })
 
