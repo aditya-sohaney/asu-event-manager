@@ -37,6 +37,7 @@ if (nchar(json_path) > 0 && file.exists(json_path)) {
 
 # -- Source helper files -------------------------------------------------------
 source(file.path("R", "ui_theme.R"))
+source(file.path("R", "utils_ui.R"))
 source(file.path("R", "db.R"))
 source(file.path("R", "qr_utils.R"))
 source(file.path("R", "badge_render.R"))
