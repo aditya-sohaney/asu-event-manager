@@ -179,15 +179,14 @@ mod_scanner_server <- function(id, active_event) {
     # =========================================================================
     output$no_event_guard <- shiny::renderUI({
       if (is.null(active_event())) {
-        shiny::div(
-          class = "alert d-flex align-items-center mb-3",
-          style = paste0(
-            "background-color: ", ASU_LIGHT, "; ",
-            "border-left: 4px solid ", STATUS_DANGER, ";"
+        no_event_guard_ui(
+          shiny::tagList(
+            shiny::tags$strong("No active event. "),
+            "Go to the Events tab and open an event before scanning."
           ),
-          shiny::icon("exclamation-triangle", class = "me-2 text-danger"),
-          shiny::tags$strong("No active event. "),
-          "Go to the Events tab and open an event before scanning."
+          icon_name = "exclamation-triangle",
+          icon_class = "me-2 text-danger",
+          border_color = STATUS_DANGER
         )
       }
     })
@@ -365,32 +364,16 @@ mod_scanner_server <- function(id, active_event) {
       scan_log_trigger()
       evt <- active_event()
 
+      scan_cols <- c("Time", "Scanner", "Scan Value", "Student", "Status")
+
       if (is.null(evt)) {
-        empty <- data.frame(
-          Time = character(0), Scanner = character(0),
-          `Scan Value` = character(0), Student = character(0),
-          Status = character(0),
-          check.names = FALSE
-        )
-        return(DT::datatable(
-          empty, escape = FALSE, rownames = FALSE,
-          options = list(language = list(emptyTable = "No active event."))
-        ))
+        return(empty_datatable(scan_cols, "No active event."))
       }
 
       log_df <- get_checkin_log(event_id = evt$id, limit = 20L)
 
       if (nrow(log_df) == 0L) {
-        empty <- data.frame(
-          Time = character(0), Scanner = character(0),
-          `Scan Value` = character(0), Student = character(0),
-          Status = character(0),
-          check.names = FALSE
-        )
-        return(DT::datatable(
-          empty, escape = FALSE, rownames = FALSE,
-          options = list(language = list(emptyTable = "No scans yet. Start scanning!"))
-        ))
+        return(empty_datatable(scan_cols, "No scans yet. Start scanning!"))
       }
 
       # Determine status for each log row

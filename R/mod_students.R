@@ -98,13 +98,7 @@ mod_students_server <- function(id, active_event) {
     # =========================================================================
     output$no_event_guard <- shiny::renderUI({
       if (is.null(active_event())) {
-        shiny::div(
-          class = "alert d-flex align-items-center mb-3",
-          style = paste0(
-            "background-color: ", ASU_LIGHT, "; ",
-            "border-left: 4px solid ", ASU_GRAY, ";"
-          ),
-          shiny::icon("info-circle", class = "me-2 text-muted"),
+        no_event_guard_ui(
           "Select an active event on the Events tab before managing students."
         )
       }
@@ -120,18 +114,9 @@ mod_students_server <- function(id, active_event) {
     })
 
     # =========================================================================
-    # DT action-button helper (same pattern as mod_events)
+    # DT action-button helper — delegates to shared utility in utils_ui.R
     # =========================================================================
-    make_btn <- function(input_id, row_id, label, icon_name,
-                         btn_class = "btn-sm btn-outline-secondary") {
-      paste0(
-        '<button class="btn ', btn_class, ' me-1" ',
-        'onclick="Shiny.setInputValue(\'', input_id, '\', ',
-        row_id, ', {priority: \'event\'})">',
-        '<i class="fa fa-', icon_name, '"></i> ', label,
-        '</button>'
-      )
-    }
+    make_btn <- make_dt_action_btn
 
     # =========================================================================
     # Students datatable
@@ -140,22 +125,14 @@ mod_students_server <- function(id, active_event) {
       df <- students_data()
 
       if (nrow(df) == 0L) {
-        empty <- data.frame(
-          `First Name` = character(0), `Last Name` = character(0),
-          `ASU ID` = character(0), Team = character(0),
-          Email = character(0), QR = character(0),
-          `Checked In` = character(0), `Check-in Time` = character(0),
-          Actions = character(0),
-          check.names = FALSE
-        )
-        return(DT::datatable(
-          empty, escape = FALSE, rownames = FALSE,
-          options = list(language = list(
-            emptyTable = if (is.null(active_event()))
-              "No active event selected."
-            else
-              "No students registered. Click \"Add Student\" or \"Import CSV\"."
-          ))
+        msg <- if (is.null(active_event()))
+          "No active event selected."
+        else
+          "No students registered. Click \"Add Student\" or \"Import CSV\"."
+        return(empty_datatable(
+          c("First Name", "Last Name", "ASU ID", "Team",
+            "Email", "QR", "Checked In", "Check-in Time", "Actions"),
+          msg
         ))
       }
 
@@ -176,11 +153,7 @@ mod_students_server <- function(id, active_event) {
           make_btn(ns("btn_show_qr"), sid, "", "qrcode",
                    "btn-sm btn-outline-dark")
         }, character(1)),
-        `Checked In` = ifelse(
-          df$checked_in == 1L,
-          '<span class="badge bg-success">Yes</span>',
-          '<span class="badge bg-secondary">No</span>'
-        ),
+        `Checked In` = vapply(df$checked_in, checked_in_badge, character(1)),
         `Check-in Time` = ifelse(
           is.na(df$checked_in_at) | df$checked_in_at == "",
           "\u2014",
@@ -669,19 +642,12 @@ mod_students_server <- function(id, active_event) {
     # =========================================================================
     output$btn_export_xlsx <- shiny::downloadHandler(
       filename = function() {
-        evt <- active_event()
-        event_name <- if (!is.null(evt)) {
-          gsub("[^A-Za-z0-9_-]", "_", evt$name)
-        } else {
-          "students"
-        }
-        paste0(event_name, "_roster_", Sys.Date(), ".xlsx")
+        export_filename(active_event(), "roster", "xlsx", fallback = "students")
       },
       content = function(file) {
         df <- students_data()
         if (nrow(df) == 0L) {
           shiny::showNotification("No students to export.", type = "warning")
-          # Write an empty workbook so the download doesn't fail
           wb <- openxlsx::createWorkbook()
           openxlsx::addWorksheet(wb, "Students")
           openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
@@ -703,26 +669,8 @@ mod_students_server <- function(id, active_event) {
           stringsAsFactors = FALSE
         )
 
-        wb <- openxlsx::createWorkbook()
-        openxlsx::addWorksheet(wb, "Students")
-        openxlsx::writeDataTable(wb, "Students", export_df)
-
-        # Style header row with ASU maroon
-        header_style <- openxlsx::createStyle(
-          fontColour = "#FFFFFF",
-          fgFill     = ASU_MAROON,
-          halign     = "center",
-          textDecoration = "Bold"
-        )
-        openxlsx::addStyle(
-          wb, "Students", header_style,
-          rows = 1, cols = seq_len(ncol(export_df)),
-          gridExpand = TRUE
-        )
-        openxlsx::setColWidths(wb, "Students",
-                               cols = seq_len(ncol(export_df)),
-                               widths = "auto")
-        openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
+        write_xlsx_asu(export_df, file, sheet_name = "Students",
+                       use_table = TRUE)
       }
     )
 
@@ -731,13 +679,7 @@ mod_students_server <- function(id, active_event) {
     # =========================================================================
     output$btn_export_csv <- shiny::downloadHandler(
       filename = function() {
-        evt <- active_event()
-        event_name <- if (!is.null(evt)) {
-          gsub("[^A-Za-z0-9_-]", "_", evt$name)
-        } else {
-          "students"
-        }
-        paste0(event_name, "_roster_", Sys.Date(), ".csv")
+        export_filename(active_event(), "roster", "csv", fallback = "students")
       },
       content = function(file) {
         df <- students_data()

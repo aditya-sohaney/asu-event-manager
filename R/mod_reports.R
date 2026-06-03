@@ -273,16 +273,10 @@ mod_reports_server <- function(id, active_event) {
     # =========================================================================
     output$roster_table <- DT::renderDT({
       df <- students_data()
+      roster_cols <- c("Name", "Team", "ASU ID", "Checked In", "Check-in Time")
+
       if (nrow(df) == 0L) {
-        empty <- data.frame(
-          Name = character(0), Team = character(0),
-          `ASU ID` = character(0), `Checked In` = character(0),
-          `Check-in Time` = character(0), check.names = FALSE
-        )
-        return(DT::datatable(empty, escape = FALSE, rownames = FALSE,
-                             options = list(
-                               language = list(emptyTable = "No students for the active event.")
-                             )))
+        return(empty_datatable(roster_cols, "No students for the active event."))
       }
 
       # Apply filter
@@ -294,31 +288,16 @@ mod_reports_server <- function(id, active_event) {
       }
 
       if (nrow(df) == 0L) {
-        empty <- data.frame(
-          Name = character(0), Team = character(0),
-          `ASU ID` = character(0), `Checked In` = character(0),
-          `Check-in Time` = character(0), check.names = FALSE
-        )
-        return(DT::datatable(empty, escape = FALSE, rownames = FALSE,
-                             options = list(
-                               language = list(emptyTable = "No matching students.")
-                             )))
-      }
-
-      # Build display
-      checked_badge <- function(val) {
-        if (as.integer(val) == 1L) {
-          '<span class="badge bg-success">Checked In</span>'
-        } else {
-          '<span class="badge bg-secondary">Not Checked In</span>'
-        }
+        return(empty_datatable(roster_cols, "No matching students."))
       }
 
       display <- data.frame(
         Name = paste0(df$first_name, " ", df$last_name),
         Team = ifelse(is.na(df$team) | df$team == "", "\u2014", df$team),
         `ASU ID` = ifelse(is.na(df$asu_id) | df$asu_id == "", "\u2014", df$asu_id),
-        `Checked In` = vapply(df$checked_in, checked_badge, character(1)),
+        `Checked In` = vapply(df$checked_in, function(v) {
+          checked_in_badge(v, labels = c("Checked In", "Not Checked In"))
+        }, character(1)),
         `Check-in Time` = ifelse(
           is.na(df$checked_in_at) | df$checked_in_at == "",
           "\u2014", df$checked_in_at
@@ -349,29 +328,15 @@ mod_reports_server <- function(id, active_event) {
     # =========================================================================
     output$scan_log_table <- DT::renderDT({
       evt <- active_event()
+      log_cols <- c("Time", "Scanner #", "Scan Value", "Student Name", "Result")
+
       if (is.null(evt)) {
-        empty <- data.frame(
-          Time = character(0), `Scanner #` = character(0),
-          `Scan Value` = character(0), `Student Name` = character(0),
-          Result = character(0), check.names = FALSE
-        )
-        return(DT::datatable(empty, escape = FALSE, rownames = FALSE,
-                             options = list(
-                               language = list(emptyTable = "No scan data for the active event.")
-                             )))
+        return(empty_datatable(log_cols, "No scan data for the active event."))
       }
 
       log_df <- get_checkin_log(event_id = evt$id, limit = 50L)
       if (nrow(log_df) == 0L) {
-        empty <- data.frame(
-          Time = character(0), `Scanner #` = character(0),
-          `Scan Value` = character(0), `Student Name` = character(0),
-          Result = character(0), check.names = FALSE
-        )
-        return(DT::datatable(empty, escape = FALSE, rownames = FALSE,
-                             options = list(
-                               language = list(emptyTable = "No scans recorded yet.")
-                             )))
+        return(empty_datatable(log_cols, "No scans recorded yet."))
       }
 
       # Determine result badge for each scan
@@ -444,37 +409,20 @@ mod_reports_server <- function(id, active_event) {
 
     output$export_excel <- shiny::downloadHandler(
       filename = function() {
-        evt <- active_event()
-        ename <- if (!is.null(evt)) gsub("[^a-zA-Z0-9]", "_", evt$name) else "report"
-        paste0(ename, "_attendance_", Sys.Date(), ".xlsx")
+        export_filename(active_event(), "attendance", "xlsx", fallback = "report")
       },
       content = function(file) {
         df <- export_data()
         if (nrow(df) == 0L) {
           df <- data.frame(Message = "No data available", check.names = FALSE)
         }
-        wb <- openxlsx::createWorkbook()
-        openxlsx::addWorksheet(wb, "Attendance")
-        openxlsx::writeData(wb, "Attendance", df)
-
-        # Style header row
-        header_style <- openxlsx::createStyle(
-          fontColour = "#FFFFFF", fgFill = ASU_MAROON,
-          textDecoration = "bold", halign = "center"
-        )
-        openxlsx::addStyle(wb, "Attendance", header_style,
-                           rows = 1, cols = seq_len(ncol(df)))
-        openxlsx::setColWidths(wb, "Attendance",
-                               cols = seq_len(ncol(df)), widths = "auto")
-        openxlsx::saveWorkbook(wb, file)
+        write_xlsx_asu(df, file, sheet_name = "Attendance")
       }
     )
 
     output$export_csv <- shiny::downloadHandler(
       filename = function() {
-        evt <- active_event()
-        ename <- if (!is.null(evt)) gsub("[^a-zA-Z0-9]", "_", evt$name) else "report"
-        paste0(ename, "_attendance_", Sys.Date(), ".csv")
+        export_filename(active_event(), "attendance", "csv", fallback = "report")
       },
       content = function(file) {
         df <- export_data()

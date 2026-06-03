@@ -115,44 +115,16 @@ mod_events_server <- function(id, active_event) {
     # Events datatable
     # =========================================================================
 
-    #' Build an HTML action button string for embedding in DT rows
-    #'
-    #' @param btn_id Character. The full namespaced Shiny input ID.
-    #' @param event_id Integer. The event row ID to pass via JS.
-    #' @param label Character. Button label text.
-    #' @param icon_name Character. FontAwesome icon name (without "fa-").
-    #' @param btn_class Character. Bootstrap button CSS class.
-    #' @return Character. An HTML string for one button.
-    make_action_btn <- function(btn_id, event_id, label, icon_name,
-                                btn_class = "btn-sm btn-outline-secondary") {
-      paste0(
-        '<button class="btn ', btn_class, ' me-1" ',
-        'onclick="Shiny.setInputValue(\'', btn_id, '\', ',
-        event_id, ', {priority: \'event\'})">',
-        '<i class="fa fa-', icon_name, '"></i> ', label,
-        '</button>'
-      )
-    }
+    # Action button helper — delegates to shared utility in utils_ui.R
+    make_action_btn <- make_dt_action_btn
 
     output$events_table <- DT::renderDT({
       df <- events_data()
 
       if (nrow(df) == 0L) {
-        empty <- data.frame(
-          Name = character(0), Date = character(0),
-          Location = character(0), Students = integer(0),
-          Actions = character(0),
-          check.names = FALSE
-        )
-        return(DT::datatable(
-          empty,
-          escape = FALSE,
-          rownames = FALSE,
-          options = list(
-            language = list(
-              emptyTable = "No events yet. Click \"New Event\" to create one."
-            )
-          )
+        return(empty_datatable(
+          c("Name", "Date", "Location", "Students", "Actions"),
+          "No events yet. Click \"New Event\" to create one."
         ))
       }
 
