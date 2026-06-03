@@ -158,10 +158,10 @@ mod_events_server <- function(id, active_event) {
 
       # Build the display table
       display <- data.frame(
-        Name     = df$name,
+        Name     = htmltools::htmlEscape(df$name),
         Date     = ifelse(is.na(df$event_date) | df$event_date == "", "\u2014", df$event_date),
-        Location = ifelse(
-          is.na(df$location) | df$location == "", "\u2014", df$location
+        Location = htmltools::htmlEscape(
+          ifelse(is.na(df$location) | df$location == "", "\u2014", df$location)
         ),
         Students = df$student_count,
         Actions  = vapply(df$id, function(eid) {

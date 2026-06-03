@@ -397,7 +397,10 @@ mod_scanner_server <- function(id, active_event) {
       student_name <- ifelse(
         is.na(log_df$first_name),
         '<span class="badge bg-danger">Not Found</span>',
-        paste0(log_df$first_name, " ", log_df$last_name)
+        paste0(
+          htmltools::htmlEscape(log_df$first_name), " ",
+          htmltools::htmlEscape(log_df$last_name)
+        )
       )
 
       status_badge <- ifelse(
@@ -409,7 +412,7 @@ mod_scanner_server <- function(id, active_event) {
       display <- data.frame(
         Time         = log_df$scanned_at,
         Scanner      = paste0("#", log_df$scanner_number),
-        `Scan Value` = log_df$scan_value,
+        `Scan Value` = htmltools::htmlEscape(log_df$scan_value),
         Student      = student_name,
         Status       = status_badge,
         check.names  = FALSE,

@@ -31,8 +31,10 @@ if (nchar(json_path) > 0 && file.exists(json_path)) {
 } else {
   json_content <- Sys.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
   tmp <- tempfile(fileext = ".json")
+  on.exit(unlink(tmp), add = TRUE)
   writeLines(json_content, tmp)
   googlesheets4::gs4_auth(path = tmp)
+  unlink(tmp)
 }
 
 # -- Source helper files -------------------------------------------------------
