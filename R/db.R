@@ -24,24 +24,30 @@ get_sheet_id <- function() {
 #'
 #' @param sheet_name Character. The tab name in the Google Sheet.
 #' @return A data.frame (tibble).
+#' @details Wraps the Google Sheets read call with informative error context.
 read_tab <- function(sheet_name) {
-  df <- googlesheets4::read_sheet(get_sheet_id(), sheet = sheet_name,
-                                  col_types = "c")
-  if (is.null(df) || nrow(df) == 0L) return(data.frame())
-  df
+  tryCatch({
+    df <- googlesheets4::read_sheet(get_sheet_id(), sheet = sheet_name,
+                                    col_types = "c")
+    if (is.null(df) || nrow(df) == 0L) return(data.frame())
+    df
+  }, error = function(e) {
+    stop(sprintf("Failed to read sheet tab '%s': %s", sheet_name,
+                 conditionMessage(e)), call. = FALSE)
+  })
 }
 
 #' Generate the next integer ID for a sheet tab
 #'
 #' @param sheet_name Character.
 #' @return Integer.
+#' @details Propagates errors instead of silently returning 1L, which could
+#'   cause ID collisions if the failure was due to a transient network issue.
 next_id <- function(sheet_name) {
-  tryCatch({
-    df <- read_tab(sheet_name)
-    if (nrow(df) == 0L) return(1L)
-    max_id <- suppressWarnings(max(as.integer(df$id), na.rm = TRUE))
-    if (is.finite(max_id)) as.integer(max_id + 1L) else 1L
-  }, error = function(e) 1L)
+  df <- read_tab(sheet_name)
+  if (nrow(df) == 0L) return(1L)
+  max_id <- suppressWarnings(max(as.integer(df$id), na.rm = TRUE))
+  if (is.finite(max_id)) as.integer(max_id + 1L) else 1L
 }
 
 #' Find the 1-based sheet row index (accounting for header) for a given id
@@ -138,7 +144,9 @@ init_db <- function(con = NULL) {
     }
 
   }, error = function(e) {
-    warning("[db.R] Schema init failed: ", conditionMessage(e))
+    stop("Database schema initialization failed: ", conditionMessage(e),
+         "\nVerify that the Google Sheet exists and the service account has ",
+         "Editor access.", call. = FALSE)
   })
 
   invisible(NULL)
@@ -160,7 +168,7 @@ get_events <- function(con = NULL) {
     df <- df[order(df$created_at, decreasing = TRUE), , drop = FALSE]
     as.data.frame(df)
   }, error = function(e) {
-    warning("[db.R] get_events: ", conditionMessage(e))
+    message("[db.R] get_events failed: ", conditionMessage(e))
     data.frame()
   })
 }
@@ -178,7 +186,7 @@ get_event <- function(con = NULL, event_id) {
     row <- df[df$id == as.integer(event_id), , drop = FALSE]
     if (nrow(row) == 0L) NULL else as.data.frame(row[1, , drop = FALSE])
   }, error = function(e) {
-    warning("[db.R] get_event: ", conditionMessage(e))
+    message("[db.R] get_event failed (id=", event_id, "): ", conditionMessage(e))
     NULL
   })
 }
@@ -208,7 +216,7 @@ create_event <- function(con = NULL, name, description = NULL, date = NULL,
     googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "events")
     as.integer(new_id)
   }, error = function(e) {
-    warning("[db.R] create_event: ", conditionMessage(e))
+    message("[db.R] create_event failed: ", conditionMessage(e))
     NULL
   })
 }
@@ -241,7 +249,7 @@ update_event <- function(con = NULL, event_id, name, description = NULL,
                                range = range_str, col_names = FALSE)
     TRUE
   }, error = function(e) {
-    warning("[db.R] update_event: ", conditionMessage(e))
+    message("[db.R] update_event failed (id=", event_id, "): ", conditionMessage(e))
     FALSE
   })
 }
@@ -254,6 +262,10 @@ update_event <- function(con = NULL, event_id, name, description = NULL,
 delete_event <- function(con = NULL, event_id) {
   tryCatch({
     eid <- as.integer(event_id)
+
+    # NOTE: Multi-step deletion. If a step fails mid-way, orphan child data
+    # may remain. The outer tryCatch reports the failure and returns FALSE so
+    # the caller can notify the user that the deletion was incomplete.
 
     # Delete child rows from checkin_log
     cl <- read_tab("checkin_log")
@@ -287,7 +299,7 @@ delete_event <- function(con = NULL, event_id) {
 
     TRUE
   }, error = function(e) {
-    warning("[db.R] delete_event: ", conditionMessage(e))
+    message("[db.R] delete_event failed (id=", event_id, "): ", conditionMessage(e))
     FALSE
   })
 }
@@ -313,7 +325,8 @@ get_students_for_event <- function(con = NULL, event_id) {
     rows <- rows[order(rows$last_name, rows$first_name), , drop = FALSE]
     as.data.frame(rows)
   }, error = function(e) {
-    warning("[db.R] get_students_for_event: ", conditionMessage(e))
+    message("[db.R] get_students_for_event failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame()
   })
 }
@@ -332,7 +345,7 @@ get_student <- function(con = NULL, student_id) {
     row <- df[df$id == as.integer(student_id), , drop = FALSE]
     if (nrow(row) == 0L) NULL else as.data.frame(row[1, , drop = FALSE])
   }, error = function(e) {
-    warning("[db.R] get_student: ", conditionMessage(e))
+    message("[db.R] get_student failed (id=", student_id, "): ", conditionMessage(e))
     NULL
   })
 }
@@ -370,7 +383,7 @@ create_student <- function(con = NULL, event_id, first_name, last_name,
     googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "students")
     as.integer(student_id)
   }, error = function(e) {
-    warning("[db.R] create_student: ", conditionMessage(e))
+    message("[db.R] create_student failed: ", conditionMessage(e))
     NULL
   })
 }
@@ -405,7 +418,8 @@ update_student <- function(con = NULL, student_id, first_name, last_name,
                                range = range_str, col_names = FALSE)
     TRUE
   }, error = function(e) {
-    warning("[db.R] update_student: ", conditionMessage(e))
+    message("[db.R] update_student failed (id=", student_id, "): ",
+            conditionMessage(e))
     FALSE
   })
 }
@@ -435,7 +449,8 @@ delete_student <- function(con = NULL, student_id) {
 
     TRUE
   }, error = function(e) {
-    warning("[db.R] delete_student: ", conditionMessage(e))
+    message("[db.R] delete_student failed (id=", student_id, "): ",
+            conditionMessage(e))
     FALSE
   })
 }
@@ -451,7 +466,10 @@ import_students_csv <- function(con = NULL, event_id, df) {
   skipped  <- 0L
 
   if (!all(c("first_name", "last_name") %in% names(df))) {
-    warning("[db.R] import_students_csv: missing required columns")
+    missing <- setdiff(c("first_name", "last_name"), names(df))
+    message("[db.R] import_students_csv: missing required columns: ",
+            paste(missing, collapse = ", "),
+            ". Available: ", paste(names(df), collapse = ", "))
     return(list(imported = imported, skipped = as.integer(nrow(df))))
   }
 
@@ -474,7 +492,12 @@ import_students_csv <- function(con = NULL, event_id, df) {
       evt_asu <- evt_students$asu_id
       evt_asu[!is.na(evt_asu) & evt_asu != ""]
     }
-  }, error = function(e) character(0))
+  }, error = function(e) {
+    message("[db.R] import_students_csv: could not load existing students ",
+            "for duplicate detection: ", conditionMessage(e),
+            ". Proceeding without dedup.")
+    character(0)
+  })
 
   existing_asu_ids <- existing_students
 
@@ -612,15 +635,22 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
     df_all <- read_tab("students")
     df_all$id <- as.integer(df_all$id)
     row_idx <- sheet_row_index(df_all, sid)
-    if (!is.null(row_idx)) {
-      df_idx <- row_idx - 1L
-      df_all$checked_in[df_idx]    <- "1"
-      df_all$checked_in_at[df_idx] <- now_ts
-      updated_row <- df_all[df_idx, , drop = FALSE]
-      range_str <- paste0("students!A", row_idx, ":K", row_idx)
-      googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
-                                 range = range_str, col_names = FALSE)
+    if (is.null(row_idx)) {
+      return(list(
+        status      = "error",
+        student     = as.data.frame(student),
+        match_field = match_field,
+        message     = paste0("Student found but row index lookup failed for id=", sid)
+      ))
     }
+
+    df_idx <- row_idx - 1L
+    df_all$checked_in[df_idx]    <- "1"
+    df_all$checked_in_at[df_idx] <- now_ts
+    updated_row <- df_all[df_idx, , drop = FALSE]
+    range_str <- paste0("students!A", row_idx, ":K", row_idx)
+    googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
+                               range = range_str, col_names = FALSE)
 
     # Log the scan
     log_row <- data.frame(
@@ -653,7 +683,8 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
                            student$last_name[1], team_part)
     )
   }, error = function(e) {
-    warning("[db.R] checkin_student: ", conditionMessage(e))
+    message("[db.R] checkin_student failed (scan='", scan_value,
+            "', event=", event_id, "): ", conditionMessage(e))
     list(
       status      = "error",
       student     = NULL,
@@ -713,7 +744,8 @@ get_checkin_log <- function(con = NULL, event_id, limit = NULL) {
     )
     as.data.frame(result)
   }, error = function(e) {
-    warning("[db.R] get_checkin_log: ", conditionMessage(e))
+    message("[db.R] get_checkin_log failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame()
   })
 }
@@ -741,7 +773,8 @@ get_checkin_stats <- function(con = NULL, event_id) {
       pct            = if (total > 0L) round(checked_in / total * 100, 1) else 0
     )
   }, error = function(e) {
-    warning("[db.R] get_checkin_stats: ", conditionMessage(e))
+    message("[db.R] get_checkin_stats failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     list(total = 0L, checked_in = 0L, not_checked_in = 0L, pct = 0)
   })
 }
@@ -779,7 +812,8 @@ get_team_stats <- function(con = NULL, event_id) {
     )
     out[order(out$team), , drop = FALSE]
   }, error = function(e) {
-    warning("[db.R] get_team_stats: ", conditionMessage(e))
+    message("[db.R] get_team_stats failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame(team = character(0), registered = integer(0),
                checked_in = integer(0))
   })
@@ -807,7 +841,8 @@ get_scanner_stats <- function(con = NULL, event_id) {
     result$scans <- as.integer(result$scans)
     result[order(result$scanner_number), , drop = FALSE]
   }, error = function(e) {
-    warning("[db.R] get_scanner_stats: ", conditionMessage(e))
+    message("[db.R] get_scanner_stats failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame(scanner_number = integer(0), scans = integer(0))
   })
 }
@@ -859,7 +894,8 @@ get_checkin_timeline <- function(con = NULL, event_id) {
       stringsAsFactors = FALSE
     )
   }, error = function(e) {
-    warning("[db.R] get_checkin_timeline: ", conditionMessage(e))
+    message("[db.R] get_checkin_timeline failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame(time_bucket = as.POSIXct(character(0)),
                cumulative_count = integer(0))
   })
@@ -883,7 +919,8 @@ get_badge_template <- function(con = NULL, event_id) {
     if (nrow(row) == 0L) return(NULL)
     jsonlite::fromJSON(row$template_json[1], simplifyVector = FALSE)
   }, error = function(e) {
-    warning("[db.R] get_badge_template: ", conditionMessage(e))
+    message("[db.R] get_badge_template failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     NULL
   })
 }
@@ -931,7 +968,8 @@ save_badge_template <- function(con = NULL, event_id, template_list) {
     }
     TRUE
   }, error = function(e) {
-    warning("[db.R] save_badge_template: ", conditionMessage(e))
+    message("[db.R] save_badge_template failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     FALSE
   })
 }
@@ -950,7 +988,8 @@ delete_badge_template <- function(con = NULL, event_id) {
     googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "id_badge_templates")
     TRUE
   }, error = function(e) {
-    warning("[db.R] delete_badge_template: ", conditionMessage(e))
+    message("[db.R] delete_badge_template failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     FALSE
   })
 }
@@ -979,7 +1018,8 @@ update_student_team <- function(student_id, new_team) {
                                range = range_str, col_names = FALSE)
     TRUE
   }, error = function(e) {
-    warning("[db.R] update_student_team: ", conditionMessage(e))
+    message("[db.R] update_student_team failed (student_id=", student_id, "): ",
+            conditionMessage(e))
     FALSE
   })
 }
@@ -1053,7 +1093,8 @@ get_stranded_students <- function(event_id, min_size = 3L) {
     )
     result[order(result$team, result$last_name), , drop = FALSE]
   }, error = function(e) {
-    warning("[db.R] get_stranded_students: ", conditionMessage(e))
+    message("[db.R] get_stranded_students failed (event_id=", event_id, "): ",
+            conditionMessage(e))
     data.frame(id = integer(0), first_name = character(0),
                last_name = character(0), team = character(0),
                team_checked_in = integer(0), team_registered = integer(0))
@@ -1081,7 +1122,8 @@ dissolve_team <- function(event_id, team_name) {
     }
     count
   }, error = function(e) {
-    warning("[db.R] dissolve_team: ", conditionMessage(e))
+    message("[db.R] dissolve_team failed (event_id=", event_id,
+            ", team='", team_name, "'): ", conditionMessage(e))
     0L
   })
 }

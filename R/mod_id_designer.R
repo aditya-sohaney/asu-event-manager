@@ -355,7 +355,10 @@ mod_id_designer_server <- function(id, active_event) {
         b64 <- base64enc::base64encode(raw_bytes)
         logo_base64(paste0("data:", mime, ";base64,", b64))
       }, error = function(e) {
-        shiny::showNotification("Failed to load logo image.", type = "error")
+        shiny::showNotification(
+          paste0("Failed to load logo image: ", conditionMessage(e)),
+          type = "error"
+        )
       })
     })
 

@@ -283,6 +283,29 @@ mod_scanner_server <- function(id, active_event) {
             )
           )
         )
+      } else if (status == "error") {
+        shiny::div(
+          class = "scan-result scan-result-not-found",
+          shiny::div(
+            class = "d-flex align-items-center",
+            shiny::icon("exclamation-circle",
+                        style = "font-size: 2.5rem; margin-right: 1rem; color: #dc3545;"),
+            shiny::div(
+              shiny::div(
+                style = "font-size: 1.3rem; font-weight: 700; color: #dc3545;",
+                "Check-in Error"
+              ),
+              shiny::div(
+                style = "font-size: 0.95rem;",
+                result$message
+              ),
+              shiny::div(
+                style = "font-size: 0.8rem; opacity: 0.7; margin-top: 0.25rem;",
+                "Please try scanning again. If the problem persists, use Manual Check-in."
+              )
+            )
+          )
+        )
       } else {
         shiny::div(
           class = "scan-result scan-result-not-found",
