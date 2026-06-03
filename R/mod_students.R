@@ -161,16 +161,16 @@ mod_students_server <- function(id, active_event) {
 
       # Build display columns
       display <- data.frame(
-        `First Name` = df$first_name,
-        `Last Name`  = df$last_name,
-        `ASU ID`     = ifelse(
-          is.na(df$asu_id) | df$asu_id == "", "\u2014", df$asu_id
+        `First Name` = htmltools::htmlEscape(df$first_name),
+        `Last Name`  = htmltools::htmlEscape(df$last_name),
+        `ASU ID`     = htmltools::htmlEscape(
+          ifelse(is.na(df$asu_id) | df$asu_id == "", "\u2014", df$asu_id)
         ),
-        Team = ifelse(
-          is.na(df$team) | df$team == "", "\u2014", df$team
+        Team = htmltools::htmlEscape(
+          ifelse(is.na(df$team) | df$team == "", "\u2014", df$team)
         ),
-        Email = ifelse(
-          is.na(df$email) | df$email == "", "\u2014", df$email
+        Email = htmltools::htmlEscape(
+          ifelse(is.na(df$email) | df$email == "", "\u2014", df$email)
         ),
         QR = vapply(df$id, function(sid) {
           make_btn(ns("btn_show_qr"), sid, "", "qrcode",
@@ -317,6 +317,20 @@ mod_students_server <- function(id, active_event) {
       email <- trimws(input$add_email)
       team  <- trimws(input$add_team)
 
+      if (nchar(asu) > 0L && !grepl("^[A-Za-z0-9]+$", asu)) {
+        shiny::showNotification(
+          "ASU ID must contain only alphanumeric characters.", type = "error"
+        )
+        return()
+      }
+
+      if (nchar(email) > 0L && !grepl("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", email)) {
+        shiny::showNotification(
+          "Please enter a valid email address.", type = "error"
+        )
+        return()
+      }
+
       new_id <- create_student(
         event_id = evt$id, first_name = first, last_name = last,
         asu_id = if (nchar(asu)   > 0) asu   else NULL,
@@ -403,6 +417,20 @@ mod_students_server <- function(id, active_event) {
       asu   <- trimws(input$edit_asu_id)
       email <- trimws(input$edit_email)
       team  <- trimws(input$edit_team)
+
+      if (nchar(asu) > 0L && !grepl("^[A-Za-z0-9]+$", asu)) {
+        shiny::showNotification(
+          "ASU ID must contain only alphanumeric characters.", type = "error"
+        )
+        return()
+      }
+
+      if (nchar(email) > 0L && !grepl("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", email)) {
+        shiny::showNotification(
+          "Please enter a valid email address.", type = "error"
+        )
+        return()
+      }
 
       ok <- update_student(
         student_id = sid, first_name = first, last_name = last,

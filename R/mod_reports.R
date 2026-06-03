@@ -315,9 +315,16 @@ mod_reports_server <- function(id, active_event) {
       }
 
       display <- data.frame(
-        Name = paste0(df$first_name, " ", df$last_name),
-        Team = ifelse(is.na(df$team) | df$team == "", "\u2014", df$team),
-        `ASU ID` = ifelse(is.na(df$asu_id) | df$asu_id == "", "\u2014", df$asu_id),
+        Name = paste0(
+          htmltools::htmlEscape(df$first_name), " ",
+          htmltools::htmlEscape(df$last_name)
+        ),
+        Team = htmltools::htmlEscape(
+          ifelse(is.na(df$team) | df$team == "", "\u2014", df$team)
+        ),
+        `ASU ID` = htmltools::htmlEscape(
+          ifelse(is.na(df$asu_id) | df$asu_id == "", "\u2014", df$asu_id)
+        ),
         `Checked In` = vapply(df$checked_in, checked_badge, character(1)),
         `Check-in Time` = ifelse(
           is.na(df$checked_in_at) | df$checked_in_at == "",
@@ -386,7 +393,10 @@ mod_reports_server <- function(id, active_event) {
 
       student_name <- ifelse(
         !is.na(log_df$first_name) & log_df$first_name != "",
-        paste0(log_df$first_name, " ", log_df$last_name),
+        paste0(
+          htmltools::htmlEscape(log_df$first_name), " ",
+          htmltools::htmlEscape(log_df$last_name)
+        ),
         "\u2014"
       )
 
@@ -397,7 +407,7 @@ mod_reports_server <- function(id, active_event) {
       display <- data.frame(
         Time = log_df$scanned_at,
         `Scanner #` = log_df$scanner_number,
-        `Scan Value` = log_df$scan_value,
+        `Scan Value` = htmltools::htmlEscape(log_df$scan_value),
         `Student Name` = student_name,
         Result = result_badges,
         check.names = FALSE,

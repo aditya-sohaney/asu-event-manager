@@ -525,6 +525,17 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
   scanner <- as.integer(scanner_number)
   scan_value <- trimws(scan_value)
 
+  # Reject empty or excessively long scan values
+
+  if (nchar(scan_value) == 0L) {
+    return(list(status = "error", student = NULL, match_field = NULL,
+                message = "Empty scan value"))
+  }
+  if (nchar(scan_value) > 200L) {
+    return(list(status = "error", student = NULL, match_field = NULL,
+                message = "Scan value too long"))
+  }
+
   tryCatch({
     # Read students for this event
     all_students <- read_tab("students")
