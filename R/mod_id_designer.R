@@ -79,6 +79,53 @@ field_controls_ui <- function(ns, n, label_default = "",
   )
 }
 
+#' Validate an uploaded logo using extension, MIME type, size, and signature
+#'
+#' @param file_info Shiny file upload metadata.
+#' @param max_bytes Numeric. Maximum accepted file size.
+#' @return A list with `valid`, `mime`, and user-facing `message` fields.
+validate_logo_upload <- function(file_info, max_bytes = 500 * 1024) {
+  if (is.null(file_info) || !file.exists(file_info$datapath)) {
+    return(list(valid = FALSE, mime = NULL, message = "Logo upload is missing."))
+  }
+  if (is.na(file_info$size) || file_info$size <= 0 || file_info$size > max_bytes) {
+    return(list(
+      valid = FALSE, mime = NULL,
+      message = "Logo files must be between 1 byte and 500 KB."
+    ))
+  }
+
+  ext <- tolower(tools::file_ext(file_info$name))
+  declared <- ifelse(is.null(file_info$type), "", tolower(file_info$type))
+  signature <- readBin(file_info$datapath, "raw", n = 8L)
+  detected <- NULL
+  if (length(signature) >= 8L && identical(
+    as.integer(signature[1:8]), c(137L, 80L, 78L, 71L, 13L, 10L, 26L, 10L)
+  )) {
+    detected <- "image/png"
+  } else if (length(signature) >= 3L && identical(
+    as.integer(signature[1:3]), c(255L, 216L, 255L)
+  )) {
+    detected <- "image/jpeg"
+  } else if (length(signature) >= 6L && rawToChar(signature[1:6]) %in%
+             c("GIF87a", "GIF89a")) {
+    detected <- "image/gif"
+  }
+
+  expected <- c(png = "image/png", jpg = "image/jpeg", jpeg = "image/jpeg",
+                gif = "image/gif")
+  valid_ext <- ext %in% names(expected)
+  valid_declared <- !nzchar(declared) || declared == "application/octet-stream" ||
+    declared == detected
+  valid <- valid_ext && !is.null(detected) && expected[[ext]] == detected &&
+    valid_declared
+  list(
+    valid = isTRUE(valid), mime = detected,
+    message = if (isTRUE(valid)) "" else
+      "Logo content must match a PNG, JPEG, or GIF file extension."
+  )
+}
+
 #' ID badge designer module UI
 #'
 #' @param id Character. The module namespace ID.
@@ -98,7 +145,9 @@ mod_id_designer_ui <- function(id) {
             shiny::h5("Badge Preview", class = "mb-0"),
             shiny::selectInput(
               ns("preview_student"),
-              label = NULL,
+              label = shiny::tags$span(
+                class = "visually-hidden", "Student shown in badge preview"
+              ),
               choices = c("(Select a student)" = ""),
               selected = "",
               width = "250px"
@@ -159,6 +208,14 @@ mod_id_designer_ui <- function(id) {
             shiny::h6("QR Code", class = "fw-bold"),
             shiny::sliderInput(ns("qr_size_pct"), "QR Size (% of badge width)",
                                min = 15, max = 35, value = 25, step = 1),
+            shiny::selectInput(
+              ns("print_stock"), "Print Layout",
+              choices = c(
+                "Avery 5395 — 8 badges/sheet" = "avery_5395",
+                "Credit-card 10-up — 10 badges/sheet" = "credit_card_10up"
+              ),
+              selected = "avery_5395"
+            ),
 
             shiny::hr(),
 
@@ -178,7 +235,8 @@ mod_id_designer_ui <- function(id) {
               shiny::actionButton(
                 ns("btn_print_all"),
                 label = shiny::tagList(shiny::icon("print"), "Print All Badges"),
-                class = "btn btn-outline-primary"
+                class = "btn btn-outline-primary",
+                onclick = "window.asuBadgePrintWindow = window.open('', '_blank');"
               ),
               shiny::downloadButton(
                 ns("btn_download_html"),
@@ -192,8 +250,21 @@ mod_id_designer_ui <- function(id) {
       )
     ),
 
-    # -- Mousemove-based drag JavaScript --------------------------------------
+    # -- Mousemove-based drag and safe print-preview JavaScript ----------------
     shiny::tags$script(shiny::HTML(paste0('
+      Shiny.addCustomMessageHandler("open-badge-print", function(message) {
+        var blob = new Blob([message.html], {type: "text/html;charset=utf-8"});
+        var url = URL.createObjectURL(blob);
+        var preview = window.asuBadgePrintWindow;
+        if (preview && !preview.closed) {
+          preview.location = url;
+        } else {
+          preview = window.open(url, "_blank");
+        }
+        window.asuBadgePrintWindow = null;
+        window.setTimeout(function() { URL.revokeObjectURL(url); }, 60000);
+      });
+
       $(document).ready(function() {
         var ns = "', id, '-";
         var dragging = null;
@@ -256,8 +327,9 @@ mod_id_designer_ui <- function(id) {
 #' @param id Character. The module namespace ID.
 #' @param active_event A `reactiveVal` holding the currently active event row
 #'   or NULL.
+#' @param data_version Shared reactive counter used to invalidate module caches.
 #' @return NULL (invisible).
-mod_id_designer_server <- function(id, active_event) {
+mod_id_designer_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -319,6 +391,7 @@ mod_id_designer_server <- function(id, active_event) {
     # Reactive: students for current event
     # =========================================================================
     students_data <- shiny::reactive({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       get_students_for_event(event_id = evt$id)
@@ -347,13 +420,15 @@ mod_id_designer_server <- function(id, active_event) {
     shiny::observeEvent(input$logo_upload, {
       req(input$logo_upload)
       tryCatch({
+        validation <- validate_logo_upload(input$logo_upload)
+        if (!validation$valid) {
+          shiny::showNotification(validation$message, type = "error")
+          return()
+        }
         raw_bytes <- readBin(input$logo_upload$datapath, "raw",
                              file.info(input$logo_upload$datapath)$size)
-        ext <- tolower(tools::file_ext(input$logo_upload$name))
-        mime <- switch(ext, png = "image/png", jpg = "image/jpeg",
-                       jpeg = "image/jpeg", gif = "image/gif", "image/png")
         b64 <- base64enc::base64encode(raw_bytes)
-        logo_base64(paste0("data:", mime, ";base64,", b64))
+        logo_base64(paste0("data:", validation$mime, ";base64,", b64))
       }, error = function(e) {
         shiny::showNotification("Failed to load logo image.", type = "error")
       })
@@ -397,7 +472,8 @@ mod_id_designer_server <- function(id, active_event) {
         fields           = lapply(1:3, read_field_inputs),
         qr_size_pct      = input$qr_size_pct,
         qr_x_pct         = field_positions$qr_x,
-        qr_y_pct         = field_positions$qr_y
+        qr_y_pct         = field_positions$qr_y,
+        print_stock      = input$print_stock
       )
     })
 
@@ -414,8 +490,12 @@ mod_id_designer_server <- function(id, active_event) {
       # Restore global settings
       if (!is.null(saved$background_color))
         shiny::updateTextInput(session, "bg_color", value = saved$background_color)
-      if (!is.null(saved$logo_base64))
+      if (is.character(saved$logo_base64) && length(saved$logo_base64) == 1L &&
+          !is.na(saved$logo_base64) && nzchar(saved$logo_base64)) {
         logo_base64(saved$logo_base64)
+      } else {
+        logo_base64(NULL)
+      }
       if (!is.null(saved$logo_size_pct))
         shiny::updateSliderInput(session, "logo_size_pct",
                                  value = saved$logo_size_pct)
@@ -467,6 +547,11 @@ mod_id_designer_server <- function(id, active_event) {
         shiny::updateSliderInput(session, "qr_size_pct", value = saved$qr_size_pct)
       if (!is.null(saved$qr_x_pct)) field_positions$qr_x <- saved$qr_x_pct
       if (!is.null(saved$qr_y_pct)) field_positions$qr_y <- saved$qr_y_pct
+      if (!is.null(saved$print_stock)) {
+        shiny::updateSelectInput(
+          session, "print_stock", selected = saved$print_stock
+        )
+      }
 
       shiny::showNotification("Loaded saved badge template.",
                               type = "message", duration = 2)
@@ -494,7 +579,7 @@ mod_id_designer_server <- function(id, active_event) {
         student <- data.frame(
           first_name = "Jane", last_name = "Doe",
           team = "Team Alpha", asu_id = "1234567890",
-          email = "jdoe@asu.edu",
+          email = "jdoe@asu.edu", custom_qr_code = "ASUEVENT-PREVIEW",
           stringsAsFactors = FALSE
         )
       } else {
@@ -503,7 +588,7 @@ mod_id_designer_server <- function(id, active_event) {
           student <- data.frame(
             first_name = "Jane", last_name = "Doe",
             team = "Team Alpha", asu_id = "1234567890",
-            email = "jdoe@asu.edu",
+            email = "jdoe@asu.edu", custom_qr_code = "ASUEVENT-PREVIEW",
             stringsAsFactors = FALSE
           )
         }
@@ -572,6 +657,7 @@ mod_id_designer_server <- function(id, active_event) {
       }
 
       shiny::updateSliderInput(session, "qr_size_pct", value = 25)
+      shiny::updateSelectInput(session, "print_stock", selected = "avery_5395")
 
       shiny::showNotification("Reset to default settings.",
                               type = "message", duration = 2)
@@ -597,18 +683,11 @@ mod_id_designer_server <- function(id, active_event) {
       template <- current_template()
       html_content <- render_print_sheet(students, template)
 
-      tmp_name <- paste0("badges_", evt$id, "_",
-                         as.integer(Sys.time()), ".html")
-      tmp_path <- file.path("www", tmp_name)
-      writeLines(html_content, tmp_path)
-
-      shiny::insertUI(
-        selector = "body",
-        where = "beforeEnd",
-        ui = shiny::tags$script(shiny::HTML(paste0(
-          "window.open('", tmp_name, "', '_blank');"
-        ))),
-        immediate = TRUE
+      # Send the generated document directly to this browser session. Keeping
+      # badge HTML out of www/ prevents student data from becoming a public URL.
+      session$sendCustomMessage(
+        "open-badge-print",
+        list(html = html_content)
       )
 
       shiny::showNotification(

@@ -4,5 +4,6 @@ data/app.db
 renv/library/
 *.Rproj.user
 data/backups/
+data/.locks/
 .DS_Store
 www/badges_*.html

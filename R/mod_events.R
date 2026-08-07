@@ -47,8 +47,9 @@ mod_events_ui <- function(id) {
 #' @param active_event A `reactiveVal(NULL)` holding the currently active
 #'   event row (one-row data.frame) or NULL. This module writes to it when
 #'   the user clicks "Open"; other modules read it.
+#' @param data_version Shared reactive counter used to invalidate module caches.
 #' @return NULL (invisible). Side effects only.
-mod_events_server <- function(id, active_event) {
+mod_events_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -59,14 +60,24 @@ mod_events_server <- function(id, active_event) {
 
     events_data <- shiny::reactive({
       refresh_trigger()
+      if (!is.null(data_version)) data_version()
       events_df <- get_events()
       if (nrow(events_df) == 0L) return(events_df)
 
       # Attach student counts per event
-      events_df$student_count <- vapply(events_df$id, function(eid) {
+      stats <- lapply(events_df$id, function(eid) {
         students <- get_students_for_event(event_id = eid)
-        nrow(students)
-      }, integer(1))
+        total <- nrow(students)
+        checked <- if (total > 0L) sum(students$checked_in == 1L, na.rm = TRUE) else 0L
+        list(total = total, checked = checked)
+      })
+      events_df$student_count <- vapply(stats, `[[`, integer(1), "total")
+      events_df$checked_count <- vapply(stats, `[[`, integer(1), "checked")
+      events_df$checkin_pct <- ifelse(
+        events_df$student_count > 0L,
+        round(events_df$checked_count / events_df$student_count * 100, 1),
+        0
+      )
 
       events_df
     })
@@ -74,6 +85,9 @@ mod_events_server <- function(id, active_event) {
     # Helper: bump the trigger to force a table refresh
     refresh <- function() {
       refresh_trigger(isolate(refresh_trigger()) + 1L)
+      if (!is.null(data_version)) {
+        data_version(isolate(data_version()) + 1L)
+      }
     }
 
     # =========================================================================
@@ -141,6 +155,7 @@ mod_events_server <- function(id, active_event) {
         empty <- data.frame(
           Name = character(0), Date = character(0),
           Location = character(0), Students = integer(0),
+          `Check-in` = character(0), Status = character(0),
           Actions = character(0),
           check.names = FALSE
         )
@@ -164,6 +179,17 @@ mod_events_server <- function(id, active_event) {
           is.na(df$location) | df$location == "", "\u2014", df$location
         ),
         Students = df$student_count,
+        `Check-in` = paste0(
+          df$checked_count, " / ", df$student_count, " (", df$checkin_pct, "%)"
+        ),
+        Status = vapply(df$id, function(eid) {
+          current <- active_event()
+          if (!is.null(current) && as.integer(current$id) == as.integer(eid)) {
+            '<span class="badge bg-success"><i class="fa fa-check"></i> Active</span>'
+          } else {
+            '<span class="badge bg-secondary">Inactive</span>'
+          }
+        }, character(1)),
         Actions  = vapply(df$id, function(eid) {
           paste0(
             make_action_btn(ns("btn_open"),   eid, "Open",   "folder-open",
@@ -180,7 +206,7 @@ mod_events_server <- function(id, active_event) {
 
       DT::datatable(
         display,
-        escape    = FALSE,
+        escape    = c(1, 2, 3, 4, 5),
         rownames  = FALSE,
         selection = "none",
         class     = "table table-striped table-hover",
@@ -189,8 +215,8 @@ mod_events_server <- function(id, active_event) {
           dom        = "tip",
           ordering   = TRUE,
           columnDefs = list(
-            list(orderable = FALSE, targets = 4),
-            list(className = "dt-center", targets = c(1, 3))
+            list(orderable = FALSE, targets = c(5, 6)),
+            list(className = "dt-center", targets = c(1, 3, 4, 5))
           )
         )
       )
@@ -208,6 +234,13 @@ mod_events_server <- function(id, active_event) {
         )
         return()
       }
+      if (!set_active_event(event_id = evt$id)) {
+        shiny::showNotification(
+          "Could not persist the active event. Please retry.", type = "error"
+        )
+        return()
+      }
+      evt$is_active <- 1L
       active_event(evt)
       shiny::showNotification(
         paste0("Switched to: ", evt$name),
@@ -440,7 +473,10 @@ mod_events_server <- function(id, active_event) {
           "Type the event name below to confirm:"
         ),
         shiny::textInput(
-          ns("delete_confirm_name"), label = NULL,
+          ns("delete_confirm_name"),
+          label = shiny::tags$span(
+            class = "visually-hidden", "Confirm event name"
+          ),
           placeholder = "Type event name here"
         ),
 
@@ -481,7 +517,7 @@ mod_events_server <- function(id, active_event) {
       # Clear active event if the deleted one was active
       current <- active_event()
       if (!is.null(current) && current$id == evt$id) {
-        active_event(NULL)
+        active_event(get_active_event())
       }
 
       shiny::showNotification(

@@ -84,6 +84,12 @@ mod_scanner_ui <- function(id) {
     ),
 
     # -- Scanner panels (side by side) -----------------------------------------
+    shiny::div(
+      class = "alert alert-info scanner-guidance mb-3",
+      shiny::icon("circle-info", class = "me-2"),
+      shiny::tags$strong("Scanner setup: "),
+      "click the input assigned to this station before scanning. For two operators, open a separate browser window or device for each scanner so each one keeps its own keyboard focus."
+    ),
     shiny::fluidRow(
       shiny::column(
         width = 6,
@@ -95,13 +101,15 @@ mod_scanner_ui <- function(id) {
               class = "mb-0",
               shiny::icon("barcode"), " Scanner 1"
             ),
-            shiny::span(class = "badge bg-success", "Active")
+            shiny::span(class = "badge bg-success", "Ready")
           ),
           shiny::div(
             class = "scanner-input mt-3",
             shiny::textInput(
               ns("scanner1_input"),
-              label = NULL,
+              label = shiny::tags$span(
+                class = "visually-hidden", "Scanner 1 barcode or QR input"
+              ),
               placeholder = "Click here, then scan...",
               width = "100%"
             )
@@ -119,13 +127,15 @@ mod_scanner_ui <- function(id) {
               class = "mb-0",
               shiny::icon("barcode"), " Scanner 2"
             ),
-            shiny::span(class = "badge bg-success", "Active")
+            shiny::span(class = "badge bg-success", "Ready")
           ),
           shiny::div(
             class = "scanner-input mt-3",
             shiny::textInput(
               ns("scanner2_input"),
-              label = NULL,
+              label = shiny::tags$span(
+                class = "visually-hidden", "Scanner 2 barcode or QR input"
+              ),
               placeholder = "Click here, then scan...",
               width = "100%"
             )
@@ -169,8 +179,10 @@ mod_scanner_ui <- function(id) {
 #' @param id Character. The module namespace ID.
 #' @param active_event A `reactiveVal(NULL)` holding the currently active
 #'   event row (one-row data.frame) or NULL.
+#' @param data_version Shared reactive counter used to invalidate other modules
+#'   after a successful database mutation.
 #' @return NULL (invisible). Side effects only.
-mod_scanner_server <- function(id, active_event) {
+mod_scanner_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -198,6 +210,7 @@ mod_scanner_server <- function(id, active_event) {
     stats <- shiny::reactive({
       shiny::invalidateLater(5000)
       scan_log_trigger()
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) {
         return(list(total = 0L, checked_in = 0L, not_checked_in = 0L, pct = 0))
@@ -230,8 +243,8 @@ mod_scanner_server <- function(id, active_event) {
       status <- result$status
       if (status == "success") {
         s <- result$student
-        team_text <- if (!is.na(s$team[1]) && nchar(s$team[1]) > 0) {
-          paste0("Team ", s$team[1])
+        team_text <- if (!is.na(s$team[1]) && nchar(trimws(s$team[1])) > 0) {
+          trimws(s$team[1])
         } else {
           ""
         }
@@ -283,7 +296,7 @@ mod_scanner_server <- function(id, active_event) {
             )
           )
         )
-      } else {
+      } else if (status == "not_found") {
         shiny::div(
           class = "scan-result scan-result-not-found",
           shiny::div(
@@ -297,6 +310,25 @@ mod_scanner_server <- function(id, active_event) {
               ),
               shiny::div(
                 style = "font-size: 0.95rem; font-family: monospace;",
+                result$message
+              )
+            )
+          )
+        )
+      } else {
+        shiny::div(
+          class = "scan-result scan-result-not-found",
+          shiny::div(
+            class = "d-flex align-items-center",
+            shiny::icon("triangle-exclamation",
+                        style = "font-size: 2.5rem; margin-right: 1rem;"),
+            shiny::div(
+              shiny::div(
+                style = "font-size: 1.3rem; font-weight: 700;",
+                "Check-in Error"
+              ),
+              shiny::div(
+                style = "font-size: 0.95rem;",
                 result$message
               )
             )
@@ -324,6 +356,9 @@ mod_scanner_server <- function(id, active_event) {
       result <- checkin_student(scan_value = scan_value, event_id = evt$id, scanner_number = scanner_num)
       result_card(build_result_card(result, scanner_num))
       scan_log_trigger(isolate(scan_log_trigger()) + 1L)
+      if (!is.null(data_version)) {
+        data_version(isolate(data_version()) + 1L)
+      }
 
       # Auto-dismiss the result card after 4 seconds
       later::later(function() {
@@ -393,18 +428,22 @@ mod_scanner_server <- function(id, active_event) {
         ))
       }
 
-      # Determine status for each log row
+      # Determine status for each log row from the persisted result type.
       student_name <- ifelse(
-        is.na(log_df$first_name),
-        '<span class="badge bg-danger">Not Found</span>',
+        is.na(log_df$first_name) | log_df$first_name == "",
+        "\u2014",
         paste0(log_df$first_name, " ", log_df$last_name)
       )
-
-      status_badge <- ifelse(
-        is.na(log_df$first_name),
-        '<span class="badge bg-danger">Not Found</span>',
-        '<span class="badge bg-success">Checked In</span>'
-      )
+      status_badge <- vapply(log_df$match_type, function(match_type) {
+        switch(
+          as.character(match_type),
+          "asu_id" = '<span class="badge bg-success">Checked In</span>',
+          "qr_code" = '<span class="badge bg-success">Checked In</span>',
+          "duplicate" = '<span class="badge bg-warning text-dark">Duplicate</span>',
+          "not_found" = '<span class="badge bg-danger">Not Found</span>',
+          '<span class="badge bg-secondary">Error</span>'
+        )
+      }, character(1))
 
       display <- data.frame(
         Time         = log_df$scanned_at,
@@ -418,7 +457,7 @@ mod_scanner_server <- function(id, active_event) {
 
       DT::datatable(
         display,
-        escape    = FALSE,
+        escape    = c(1, 2, 3, 4),
         rownames  = FALSE,
         selection = "none",
         class     = "table table-sm table-striped",
@@ -526,6 +565,9 @@ mod_scanner_server <- function(id, active_event) {
 
       shiny::removeModal()
       scan_log_trigger(isolate(scan_log_trigger()) + 1L)
+      if (!is.null(data_version)) {
+        data_version(isolate(data_version()) + 1L)
+      }
 
       if (result$status == "success") {
         shiny::showNotification(

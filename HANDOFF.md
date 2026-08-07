@@ -1,71 +1,75 @@
-# ASU SoMSS Event Manager — Deployment Guide
+# ASU Event Manager — Handoff and Acceptance Guide
 
-## What this app does
-Manages student events for the ASU math department. Professors can
-create events, register students, design and print ID badges, check
-students in using USB barcode scanners, and view attendance reports.
-All data is stored in a dedicated Google Sheet that persists across
-sessions and redeployments.
+## Handoff status
 
-## Credentials you will receive
-Along with this project folder you will receive:
-- The Google Sheet ID (a long alphanumeric string)
-- The service account JSON file contents (a block of JSON text)
-Keep these secure. Do not share them or commit them to git.
+Version 1.1.0 is ready for owner acceptance testing. The repository contains the application, a reproducible `renv.lock`, deployment controls, and automated regression tests. Credentials and live student records are intentionally excluded from Git.
 
-## Deploying to shinyapps.io
+The handoff owner still controls three external production decisions: the Google Cloud service account, the target Google Sheet, and access restrictions for the deployed app. Do not load real student data until access is limited to authorized staff.
 
-### Step 1 — Log into your shinyapps.io account
-Go to https://www.shinyapps.io and log in.
+## Required credentials
 
-### Step 2 — Create a new app
-Click New App, give it the name: asu-somss-event-manager
+- Google Sheet ID
+- Google service-account JSON key
+- shinyapps.io publishing account/token
 
-### Step 3 — Upload the project
-Upload the entire project folder (or zip file) you received.
+Store credentials in deployment environment variables, never in the repository:
 
-### Step 4 — Set environment variables (CRITICAL — do before launch)
-In the app dashboard go to: Settings → Environment Variables
-Add exactly these two variables:
+```text
+GOOGLE_SHEET_ID=...
+GOOGLE_SERVICE_ACCOUNT_JSON={...complete JSON...}
+```
 
-  Name: GOOGLE_SHEET_ID
-  Value: (the Sheet ID you received)
+For local use, `GOOGLE_APPLICATION_CREDENTIALS=/absolute/key/path.json` may be used instead of inline JSON.
 
-  Name: GOOGLE_SERVICE_ACCOUNT_JSON
-  Value: (paste the entire JSON file contents as-is,
-          including the curly braces)
+## Deployment
 
-### Step 5 — Launch the app
-Click Launch. The app will start and automatically create 4 tabs
-in the Google Sheet on first run.
+```bash
+git clone https://github.com/aditya-sohaney/asu-event-manager.git
+cd asu-event-manager
+Rscript -e 'install.packages("renv"); renv::restore()'
+Rscript --vanilla tests/testthat.R
+Rscript -e 'rsconnect::setAccountInfo(name="...", token="...", secret="...")'
+Rscript -e 'source("deploy.R")'
+```
 
-### Step 6 — Verify it works
-- Go to the Events tab and create a test event
-- Check the Google Sheet — a row should appear in the events tab
-- If you see an authentication error, double-check the
-  GOOGLE_SERVICE_ACCOUNT_JSON value was pasted completely
+After deployment, configure the two Google environment variables in shinyapps.io, restrict application access, and restart the instance.
 
-## Scanner setup
-1. Plug USB scanners into the computer running the browser
-2. Open the Check-in tab in the app
-3. Click inside the Scanner 1 or Scanner 2 input field
-4. Scan a badge — the result appears instantly
-5. No drivers or software installation needed
+## Acceptance checklist
 
-## First time workflow
-1. Events tab → create your event
-2. Students tab → import students via CSV or add manually
-3. Badge Designer tab → design your ID badge layout, save template
-4. Badge Designer → Print All Badges → print on Avery 5395 stock
-5. Check-in tab on event day → use scanners to check students in
-6. Reports tab → view live attendance stats and export data
+- [ ] App URL requires authorized access.
+- [ ] Events page loads and the intended event is marked Active.
+- [ ] Add one test student with a non-production ID.
+- [ ] Import the downloaded CSV template and confirm duplicates are skipped.
+- [ ] Print one QR badge at Actual Size / 100%.
+- [ ] A 2D HID scanner reads that QR and submits with Enter.
+- [ ] A second scan displays Duplicate and does not increase Checked In.
+- [ ] An unknown scan displays Not Found and appears in the log.
+- [ ] Manual check-in works by name.
+- [ ] Team and report totals refresh without reloading the app.
+- [ ] Missing Students CSV, Scan Log CSV, attendance workbook, and Full Data Backup download.
+- [ ] Avery stock aligns after a plain-paper overlay test.
+- [ ] Service-account access is limited to the dedicated Sheet.
+- [ ] A designated owner is responsible for credential rotation and backups.
 
-## CSV import format
-When importing students, use this exact column order:
-first_name, last_name, asu_id, email, team
+## Scanner station setup
 
-Download the template from the Students tab for a pre-formatted file.
+Use a scanner that supports QR Code symbols and HID keyboard mode. Configure an Enter suffix. One browser station can use whichever scanner input currently has focus. For two simultaneous volunteers, use separate computers/tablets (or separately focused kiosk stations), each pointed at the same app; the shared write lock prevents double check-in races within an app instance and the duplicate rule protects attendance totals.
 
-## Support contact
-Built by: Aditya Sohaney
-Google account managing data: eventmanagerasu@gmail.com
+## Event-day workflow
+
+1. Open the intended event from Events and confirm it is Active.
+2. Import/register students and verify totals.
+3. Save the badge template and print badges.
+4. Download a Full Data Backup.
+5. Open Check-in at each station and run a known/duplicate/unknown test.
+6. During the event, monitor Reports and Teams.
+7. Export attendance, missing students, and scan logs after check-in closes.
+8. Download another Full Data Backup.
+
+## Recovery
+
+The authoritative data store is Google Sheets. Use Google Sheets version history for point-in-time recovery, or use the Reports → Full Data Backup workbook for an offline record. Never restore by overwriting live tabs during an event without first making another backup.
+
+## Known operational boundary
+
+HID scanners behave like keyboards; a browser cannot identify which physical keyboard sent a keystroke. The two on-screen inputs are station labels, not hardware routing. Separate focused stations are the reliable two-scanner configuration.

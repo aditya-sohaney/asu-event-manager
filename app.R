@@ -12,26 +12,31 @@
 
 ui <- bslib::page_navbar(
   title = tags$span(
-    tags$img(
-      src = "asu_logo.png",
-      height = "30px",
-      class = "me-2",
-      onerror = "this.style.display='none'"
-    ),
-    "ASU Event Manager"
+    tags$span(class = "asu-wordmark me-2", "ASU"),
+    "Event Manager"
   ),
   theme   = build_asu_theme(),
   header  = tagList(
+    tags$head(
+      tags$link(rel = "stylesheet", type = "text/css", href = "styles.css"),
+      tags$meta(name = "referrer", content = "same-origin"),
+      tags$meta(name = "robots", content = "noindex,nofollow")
+    ),
     shinyjs::useShinyjs(),
     tags$div(
       id = "active-event-bar",
       class = "bg-dark text-white px-3 py-2 d-flex align-items-center",
       style = paste0("background-color: ", ASU_DARK, " !important;"),
       tags$span(class = "me-2 fw-bold", "Active Event:"),
-      tags$span(id = "active-event-name", class = "text-warning", "None selected")
+      tags$span(
+        id = "active-event-name", class = "text-warning",
+        textOutput("active_event_name", inline = TRUE)
+      )
     )
   ),
-  fillable = TRUE,
+  # Most modules are vertically scrollable dashboards; disabling fill prevents
+  # long report cards from being flex-shrunk until their controls disappear.
+  fillable = FALSE,
 
   # -- Tab panels (one per module) ---------------------------------------------
   bslib::nav_panel(
@@ -72,21 +77,27 @@ ui <- bslib::page_navbar(
 server <- function(input, output, session) {
 
   # -- Shared reactive: the currently active event -----------------------------
-  active_event <- reactiveVal(NULL)
+  active_event <- reactiveVal(get_active_event())
+  data_version <- reactiveVal(0L)
 
   # -- Wire up all modules -----------------------------------------------------
-  mod_events_server("mod_events", active_event = active_event)
-  mod_students_server("mod_students", active_event = active_event)
-  mod_scanner_server("mod_scanner", active_event = active_event)
-  mod_teams_server("mod_teams", active_event = active_event)
-  mod_id_designer_server("mod_id_designer", active_event = active_event)
-  mod_reports_server("mod_reports", active_event = active_event)
+  mod_events_server("mod_events", active_event = active_event,
+                    data_version = data_version)
+  mod_students_server("mod_students", active_event = active_event,
+                      data_version = data_version)
+  mod_scanner_server("mod_scanner", active_event = active_event,
+                     data_version = data_version)
+  mod_teams_server("mod_teams", active_event = active_event,
+                   data_version = data_version)
+  mod_id_designer_server("mod_id_designer", active_event = active_event,
+                         data_version = data_version)
+  mod_reports_server("mod_reports", active_event = active_event,
+                     data_version = data_version)
 
   # -- Update active event bar when active_event changes -----------------------
-  observe({
+  output$active_event_name <- renderText({
     evt <- active_event()
-    name_text <- if (is.null(evt)) "None selected" else evt$name
-    shinyjs::html("active-event-name", name_text)
+    if (is.null(evt)) "None selected" else evt$name
   })
 }
 

@@ -15,7 +15,11 @@
 #'
 #' @return Character. The Google Sheet ID.
 get_sheet_id <- function() {
-  sid <- Sys.getenv("GOOGLE_SHEET_ID")
+  sid <- if (exists("APP_GOOGLE_SHEET_ID", inherits = TRUE)) {
+    get("APP_GOOGLE_SHEET_ID", inherits = TRUE)
+  } else {
+    Sys.getenv("GOOGLE_SHEET_ID")
+  }
   if (nchar(sid) == 0L) stop("GOOGLE_SHEET_ID environment variable is not set")
   sid
 }
@@ -41,7 +45,51 @@ next_id <- function(sheet_name) {
     if (nrow(df) == 0L) return(1L)
     max_id <- suppressWarnings(max(as.integer(df$id), na.rm = TRUE))
     if (is.finite(max_id)) as.integer(max_id + 1L) else 1L
-  }, error = function(e) 1L)
+  }, error = function(e) {
+    stop(
+      paste0("Unable to allocate an ID for '", sheet_name, "': ",
+             conditionMessage(e)),
+      call. = FALSE
+    )
+  })
+}
+
+#' Run a database write while holding a process-safe filesystem lock
+#'
+#' @param lock_name Character. Short identifier for the protected resource.
+#' @param operation Function with no arguments containing the protected write.
+#' @param timeout_seconds Numeric. Maximum time to wait for another writer.
+#' @return The value returned by `operation`.
+#' @details The lock serializes writes across Shiny sessions sharing an app
+#'   instance. It is intentionally stored under the writable data directory.
+with_db_lock <- function(lock_name, operation, timeout_seconds = 15) {
+  stopifnot(is.function(operation))
+
+  lock_root <- file.path("data", ".locks")
+  dir.create(lock_root, recursive = TRUE, showWarnings = FALSE)
+  safe_name <- gsub("[^A-Za-z0-9_-]", "_", lock_name)
+  lock_path <- file.path(lock_root, paste0(safe_name, ".lock"))
+  started_at <- Sys.time()
+
+  repeat {
+    if (dir.create(lock_path, showWarnings = FALSE)) break
+
+    lock_info <- suppressWarnings(file.info(lock_path))
+    if (nrow(lock_info) == 1L && !is.na(lock_info$mtime) &&
+        as.numeric(difftime(Sys.time(), lock_info$mtime, units = "secs")) > 60) {
+      unlink(lock_path, recursive = TRUE, force = TRUE)
+      next
+    }
+
+    if (as.numeric(difftime(Sys.time(), started_at, units = "secs")) >=
+        timeout_seconds) {
+      stop("The database is busy. Please retry in a few seconds.", call. = FALSE)
+    }
+    Sys.sleep(0.05)
+  }
+
+  on.exit(unlink(lock_path, recursive = TRUE, force = TRUE), add = TRUE)
+  operation()
 }
 
 #' Find the 1-based sheet row index (accounting for header) for a given id
@@ -54,6 +102,61 @@ sheet_row_index <- function(df, id) {
   idx <- which(as.integer(df$id) == as.integer(id))
   if (length(idx) == 0L) return(NULL)
   idx[1] + 1L
+}
+
+#' Repair legacy check-in result labels
+#'
+#' @return Integer. Number of log rows whose `match_type` was corrected.
+#' @details Older releases stored blank values for misses and recorded repeat
+#'   scans as successful matches. This migration is idempotent and keeps only
+#'   the first matched scan for each event/student pair as a success.
+repair_checkin_match_types <- function() {
+  tryCatch({
+    log_df <- read_tab("checkin_log")
+    if (nrow(log_df) == 0L) return(0L)
+
+    original <- ifelse(is.na(log_df$match_type), "", log_df$match_type)
+    student_id <- ifelse(is.na(log_df$student_id), "", log_df$student_id)
+    missing_student <- !nzchar(student_id)
+    log_df$match_type[missing_student] <- "not_found"
+
+    matched_indices <- which(!missing_student)
+    if (length(matched_indices) > 0L) {
+      match_keys <- paste(log_df$event_id, student_id, sep = "::")
+      for (key in unique(match_keys[matched_indices])) {
+        key_indices <- which(match_keys == key)
+        ordering <- order(
+          log_df$scanned_at[key_indices],
+          suppressWarnings(as.integer(log_df$id[key_indices])),
+          na.last = TRUE
+        )
+        ordered_indices <- key_indices[ordering]
+        first_index <- ordered_indices[1]
+        first_value <- ifelse(is.na(log_df$scan_value[first_index]), "",
+                              log_df$scan_value[first_index])
+        log_df$match_type[first_index] <- if (
+          grepl("^ASUEVENT-[0-9]+-[0-9]+-[A-Z0-9]{6}$", first_value)
+        ) "qr_code" else "asu_id"
+
+        if (length(ordered_indices) > 1L) {
+          log_df$match_type[ordered_indices[-1]] <- "duplicate"
+        }
+      }
+    }
+
+    changed <- sum(original != log_df$match_type)
+    if (changed > 0L) {
+      with_db_lock("database", function() {
+        googlesheets4::sheet_write(
+          log_df, ss = get_sheet_id(), sheet = "checkin_log"
+        )
+      })
+    }
+    as.integer(changed)
+  }, error = function(e) {
+    warning("[db.R] repair_checkin_match_types: ", conditionMessage(e))
+    0L
+  })
 }
 
 # =============================================================================
@@ -137,6 +240,18 @@ init_db <- function(con = NULL) {
       )
     }
 
+    repair_checkin_match_types()
+
+    # A newly migrated installation may have events but no persisted selection.
+    # Select the newest event once so every module is usable after restart.
+    events <- get_events()
+    if (nrow(events) > 0L && !any(
+      suppressWarnings(as.integer(events$is_active)) == 1L,
+      na.rm = TRUE
+    )) {
+      set_active_event(event_id = events$id[1])
+    }
+
   }, error = function(e) {
     warning("[db.R] Schema init failed: ", conditionMessage(e))
   })
@@ -183,6 +298,49 @@ get_event <- function(con = NULL, event_id) {
   })
 }
 
+#' Fetch the persistently active event
+#'
+#' @param con Ignored.
+#' @return A one-row data.frame, or NULL when no event is active.
+get_active_event <- function(con = NULL) {
+  tryCatch({
+    df <- read_tab("events")
+    if (nrow(df) == 0L) return(NULL)
+    df$id <- as.integer(df$id)
+    active <- suppressWarnings(as.integer(df$is_active)) == 1L
+    row <- df[!is.na(active) & active, , drop = FALSE]
+    if (nrow(row) == 0L) NULL else as.data.frame(row[1, , drop = FALSE])
+  }, error = function(e) {
+    warning("[db.R] get_active_event: ", conditionMessage(e))
+    NULL
+  })
+}
+
+#' Persist one event as the globally active event
+#'
+#' @param con Ignored.
+#' @param event_id Integer. Event to mark active.
+#' @return Logical TRUE on success, FALSE on failure.
+#' @details Clears the active flag from every other event in the same write.
+set_active_event <- function(con = NULL, event_id) {
+  tryCatch({
+    with_db_lock("database", function() {
+      df <- read_tab("events")
+      if (nrow(df) == 0L) return(FALSE)
+      ids <- suppressWarnings(as.integer(df$id))
+      target <- which(ids == as.integer(event_id))
+      if (length(target) == 0L) return(FALSE)
+      df$is_active <- "0"
+      df$is_active[target[1]] <- "1"
+      googlesheets4::sheet_write(df, ss = get_sheet_id(), sheet = "events")
+      TRUE
+    })
+  }, error = function(e) {
+    warning("[db.R] set_active_event: ", conditionMessage(e))
+    FALSE
+  })
+}
+
 #' Create a new event
 #'
 #' @param con Ignored.
@@ -194,19 +352,30 @@ get_event <- function(con = NULL, event_id) {
 create_event <- function(con = NULL, name, description = NULL, date = NULL,
                          location = NULL) {
   tryCatch({
-    new_id <- next_id("events")
-    new_row <- data.frame(
-      id          = as.character(new_id),
-      name        = name,
-      description = ifelse(is.null(description), "", description),
-      event_date  = ifelse(is.null(date), "", date),
-      location    = ifelse(is.null(location), "", location),
-      is_active   = "0",
-      created_at  = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-      stringsAsFactors = FALSE
-    )
-    googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "events")
-    as.integer(new_id)
+    with_db_lock("database", function() {
+      events_before <- read_tab("events")
+      new_id <- if (nrow(events_before) == 0L) {
+        1L
+      } else {
+        max_id <- suppressWarnings(max(as.integer(events_before$id), na.rm = TRUE))
+        if (!is.finite(max_id)) 1L else as.integer(max_id + 1L)
+      }
+      has_active <- nrow(events_before) > 0L &&
+        any(suppressWarnings(as.integer(events_before$is_active)) == 1L,
+            na.rm = TRUE)
+      new_row <- data.frame(
+        id          = as.character(new_id),
+        name        = name,
+        description = ifelse(is.null(description), "", description),
+        event_date  = ifelse(is.null(date), "", date),
+        location    = ifelse(is.null(location), "", location),
+        is_active   = if (has_active) "0" else "1",
+        created_at  = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+        stringsAsFactors = FALSE
+      )
+      googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "events")
+      as.integer(new_id)
+    })
   }, error = function(e) {
     warning("[db.R] create_event: ", conditionMessage(e))
     NULL
@@ -225,21 +394,23 @@ create_event <- function(con = NULL, name, description = NULL, date = NULL,
 update_event <- function(con = NULL, event_id, name, description = NULL,
                          date = NULL, location = NULL) {
   tryCatch({
-    df <- read_tab("events")
-    row_idx <- sheet_row_index(df, event_id)
-    if (is.null(row_idx)) return(FALSE)
+    with_db_lock("database", function() {
+      df <- read_tab("events")
+      row_idx <- sheet_row_index(df, event_id)
+      if (is.null(row_idx)) return(FALSE)
 
-    df_idx <- row_idx - 1L
-    df$name[df_idx]        <- name
-    df$description[df_idx] <- ifelse(is.null(description), "", description)
-    df$event_date[df_idx]  <- ifelse(is.null(date), "", date)
-    df$location[df_idx]    <- ifelse(is.null(location), "", location)
+      df_idx <- row_idx - 1L
+      df$name[df_idx]        <- name
+      df$description[df_idx] <- ifelse(is.null(description), "", description)
+      df$event_date[df_idx]  <- ifelse(is.null(date), "", date)
+      df$location[df_idx]    <- ifelse(is.null(location), "", location)
 
-    updated_row <- df[df_idx, , drop = FALSE]
-    range_str <- paste0("events!A", row_idx, ":G", row_idx)
-    googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "events",
-                               range = range_str, col_names = FALSE)
-    TRUE
+      updated_row <- df[df_idx, , drop = FALSE]
+      range_str <- paste0("events!A", row_idx, ":G", row_idx)
+      googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "events",
+                                 range = range_str, col_names = FALSE)
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] update_event: ", conditionMessage(e))
     FALSE
@@ -253,39 +424,46 @@ update_event <- function(con = NULL, event_id, name, description = NULL,
 #' @return Logical TRUE on success, FALSE on failure.
 delete_event <- function(con = NULL, event_id) {
   tryCatch({
-    eid <- as.integer(event_id)
+    with_db_lock("database", function() {
+      eid <- as.integer(event_id)
 
-    # Delete child rows from checkin_log
-    cl <- read_tab("checkin_log")
-    if (nrow(cl) > 0L) {
-      cl$event_id <- as.integer(cl$event_id)
-      keep <- cl[cl$event_id != eid, , drop = FALSE]
-      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "checkin_log")
-    }
+      # Delete child rows from checkin_log
+      cl <- read_tab("checkin_log")
+      if (nrow(cl) > 0L) {
+        cl$event_id <- as.integer(cl$event_id)
+        keep <- cl[cl$event_id != eid, , drop = FALSE]
+        googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "checkin_log")
+      }
 
-    # Delete child rows from students
-    st <- read_tab("students")
-    if (nrow(st) > 0L) {
-      st$event_id <- as.integer(st$event_id)
-      keep <- st[st$event_id != eid, , drop = FALSE]
-      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "students")
-    }
+      # Delete child rows from students
+      st <- read_tab("students")
+      if (nrow(st) > 0L) {
+        st$event_id <- as.integer(st$event_id)
+        keep <- st[st$event_id != eid, , drop = FALSE]
+        googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "students")
+      }
 
-    # Delete child rows from id_badge_templates
-    bt <- read_tab("id_badge_templates")
-    if (nrow(bt) > 0L) {
-      bt$event_id <- as.integer(bt$event_id)
-      keep <- bt[bt$event_id != eid, , drop = FALSE]
-      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "id_badge_templates")
-    }
+      # Delete child rows from id_badge_templates
+      bt <- read_tab("id_badge_templates")
+      if (nrow(bt) > 0L) {
+        bt$event_id <- as.integer(bt$event_id)
+        keep <- bt[bt$event_id != eid, , drop = FALSE]
+        googlesheets4::sheet_write(
+          keep, ss = get_sheet_id(), sheet = "id_badge_templates"
+        )
+      }
 
-    # Delete the event itself
-    ev <- read_tab("events")
-    ev$id <- as.integer(ev$id)
-    keep <- ev[ev$id != eid, , drop = FALSE]
-    googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "events")
+      # Delete the event itself
+      ev <- read_tab("events")
+      ev$id <- as.integer(ev$id)
+      keep <- ev[ev$id != eid, , drop = FALSE]
+      if (nrow(keep) > 0L && !any(as.integer(keep$is_active) == 1L, na.rm = TRUE)) {
+        keep$is_active[1] <- 1L
+      }
+      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "events")
 
-    TRUE
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] delete_event: ", conditionMessage(e))
     FALSE
@@ -337,6 +515,34 @@ get_student <- function(con = NULL, student_id) {
   })
 }
 
+#' Check whether an ASU ID is already registered for an event
+#'
+#' @param event_id Integer. Event to search.
+#' @param asu_id Character or NULL. ASU ID to check.
+#' @param exclude_student_id Integer or NULL. Existing student to ignore while
+#'   validating an edit.
+#' @return Logical. TRUE when another student already uses the ASU ID.
+asu_id_exists <- function(event_id, asu_id, exclude_student_id = NULL) {
+  if (is.null(asu_id) || is.na(asu_id) || !nzchar(trimws(asu_id))) return(FALSE)
+  students <- get_students_for_event(event_id = event_id)
+  if (nrow(students) == 0L) return(FALSE)
+  matches <- !is.na(students$asu_id) &
+    trimws(students$asu_id) == trimws(asu_id)
+  if (!is.null(exclude_student_id)) {
+    matches <- matches & as.integer(students$id) != as.integer(exclude_student_id)
+  }
+  any(matches)
+}
+
+#' Validate an optional email address
+#'
+#' @param email Character or NULL.
+#' @return Logical. TRUE for blank values or a structurally valid email.
+valid_email_address <- function(email) {
+  if (is.null(email) || is.na(email) || !nzchar(trimws(email))) return(TRUE)
+  grepl("^[^[:space:]@]+@[^[:space:]@]+\\.[^[:space:]@]+$", trimws(email))
+}
+
 #' Create a new student and auto-generate a unique QR code
 #'
 #' @param con Ignored.
@@ -350,25 +556,68 @@ get_student <- function(con = NULL, student_id) {
 create_student <- function(con = NULL, event_id, first_name, last_name,
                            asu_id = NULL, email = NULL, team = NULL) {
   tryCatch({
-    student_id <- next_id("students")
-    qr_code <- generate_qr_string(event_id, student_id)
+    with_db_lock("database", function() {
+      first_name <- trimws(first_name)
+      last_name <- trimws(last_name)
+      asu_id <- if (is.null(asu_id)) "" else trimws(asu_id)
+      email <- if (is.null(email)) "" else trimws(email)
+      team <- if (is.null(team)) "" else trimws(team)
+      if (!nzchar(first_name) || !nzchar(last_name)) {
+        stop("First name and last name are required.", call. = FALSE)
+      }
+      if (nchar(first_name) > 100L || nchar(last_name) > 100L ||
+          nchar(asu_id) > 100L || nchar(email) > 254L || nchar(team) > 100L) {
+        stop("One or more student fields exceed the allowed length.", call. = FALSE)
+      }
+      if (!valid_email_address(email)) {
+        stop("Enter a valid email address.", call. = FALSE)
+      }
 
-    new_row <- data.frame(
-      id              = as.character(student_id),
-      event_id        = as.character(as.integer(event_id)),
-      first_name      = first_name,
-      last_name       = last_name,
-      asu_id          = ifelse(is.null(asu_id), "", asu_id),
-      email           = ifelse(is.null(email), "", email),
-      team            = ifelse(is.null(team), "", team),
-      custom_qr_code  = qr_code,
-      checked_in      = "0",
-      checked_in_at   = "",
-      created_at      = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-      stringsAsFactors = FALSE
-    )
-    googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "students")
-    as.integer(student_id)
+      all_students <- read_tab("students")
+      if (nrow(all_students) > 0L && nzchar(asu_id)) {
+        duplicate_asu <- as.integer(all_students$event_id) == as.integer(event_id) &
+          !is.na(all_students$asu_id) & trimws(all_students$asu_id) == asu_id
+        if (any(duplicate_asu, na.rm = TRUE)) {
+          stop("That ASU ID is already registered for this event.", call. = FALSE)
+        }
+      }
+
+      student_id <- if (nrow(all_students) == 0L) {
+        1L
+      } else {
+        max_id <- suppressWarnings(max(as.integer(all_students$id), na.rm = TRUE))
+        if (!is.finite(max_id)) 1L else as.integer(max_id + 1L)
+      }
+
+      existing_qr <- if (nrow(all_students) > 0L) all_students$custom_qr_code
+                     else character(0)
+      qr_code <- generate_qr_string(event_id, student_id)
+      attempts <- 1L
+      while (qr_code %in% existing_qr && attempts < 5L) {
+        qr_code <- generate_qr_string(event_id, student_id)
+        attempts <- attempts + 1L
+      }
+      if (qr_code %in% existing_qr) {
+        stop("Unable to generate a unique QR code. Please retry.", call. = FALSE)
+      }
+
+      new_row <- data.frame(
+        id              = as.character(student_id),
+        event_id        = as.character(as.integer(event_id)),
+        first_name      = first_name,
+        last_name       = last_name,
+        asu_id          = asu_id,
+        email           = email,
+        team            = team,
+        custom_qr_code  = qr_code,
+        checked_in      = "0",
+        checked_in_at   = "",
+        created_at      = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+        stringsAsFactors = FALSE
+      )
+      googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "students")
+      as.integer(student_id)
+    })
   }, error = function(e) {
     warning("[db.R] create_student: ", conditionMessage(e))
     NULL
@@ -388,22 +637,43 @@ create_student <- function(con = NULL, event_id, first_name, last_name,
 update_student <- function(con = NULL, student_id, first_name, last_name,
                            asu_id = NULL, email = NULL, team = NULL) {
   tryCatch({
-    df <- read_tab("students")
-    row_idx <- sheet_row_index(df, student_id)
-    if (is.null(row_idx)) return(FALSE)
+    with_db_lock("database", function() {
+      first_name <- trimws(first_name)
+      last_name <- trimws(last_name)
+      asu_id <- if (is.null(asu_id)) "" else trimws(asu_id)
+      email <- if (is.null(email)) "" else trimws(email)
+      team <- if (is.null(team)) "" else trimws(team)
+      if (!nzchar(first_name) || !nzchar(last_name)) return(FALSE)
+      if (nchar(first_name) > 100L || nchar(last_name) > 100L ||
+          nchar(asu_id) > 100L || nchar(email) > 254L || nchar(team) > 100L) {
+        return(FALSE)
+      }
+      if (!valid_email_address(email)) return(FALSE)
 
-    df_idx <- row_idx - 1L
-    df$first_name[df_idx] <- first_name
-    df$last_name[df_idx]  <- last_name
-    df$asu_id[df_idx]     <- ifelse(is.null(asu_id), "", asu_id)
-    df$email[df_idx]      <- ifelse(is.null(email), "", email)
-    df$team[df_idx]       <- ifelse(is.null(team), "", team)
+      df <- read_tab("students")
+      row_idx <- sheet_row_index(df, student_id)
+      if (is.null(row_idx)) return(FALSE)
+      df_idx <- row_idx - 1L
 
-    updated_row <- df[df_idx, , drop = FALSE]
-    range_str <- paste0("students!A", row_idx, ":K", row_idx)
-    googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
-                               range = range_str, col_names = FALSE)
-    TRUE
+      if (nzchar(asu_id)) {
+        same_event <- as.integer(df$event_id) == as.integer(df$event_id[df_idx])
+        duplicate_asu <- same_event & as.integer(df$id) != as.integer(student_id) &
+          !is.na(df$asu_id) & trimws(df$asu_id) == asu_id
+        if (any(duplicate_asu, na.rm = TRUE)) return(FALSE)
+      }
+
+      df$first_name[df_idx] <- first_name
+      df$last_name[df_idx]  <- last_name
+      df$asu_id[df_idx]     <- asu_id
+      df$email[df_idx]      <- email
+      df$team[df_idx]       <- team
+
+      updated_row <- df[df_idx, , drop = FALSE]
+      range_str <- paste0("students!A", row_idx, ":K", row_idx)
+      googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
+                                 range = range_str, col_names = FALSE)
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] update_student: ", conditionMessage(e))
     FALSE
@@ -417,23 +687,27 @@ update_student <- function(con = NULL, student_id, first_name, last_name,
 #' @return Logical TRUE on success, FALSE on failure.
 delete_student <- function(con = NULL, student_id) {
   tryCatch({
-    sid <- as.integer(student_id)
+    with_db_lock("database", function() {
+      sid <- as.integer(student_id)
 
-    # Remove from checkin_log
-    cl <- read_tab("checkin_log")
-    if (nrow(cl) > 0L) {
-      cl$student_id <- as.integer(cl$student_id)
-      keep <- cl[is.na(cl$student_id) | cl$student_id != sid, , drop = FALSE]
-      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "checkin_log")
-    }
+      # Remove from checkin_log
+      cl <- read_tab("checkin_log")
+      if (nrow(cl) > 0L) {
+        cl$student_id <- suppressWarnings(as.integer(cl$student_id))
+        keep <- cl[is.na(cl$student_id) | cl$student_id != sid, , drop = FALSE]
+        googlesheets4::sheet_write(
+          keep, ss = get_sheet_id(), sheet = "checkin_log"
+        )
+      }
 
-    # Remove student
-    st <- read_tab("students")
-    st$id <- as.integer(st$id)
-    keep <- st[st$id != sid, , drop = FALSE]
-    googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "students")
+      # Remove student
+      st <- read_tab("students")
+      st$id <- as.integer(st$id)
+      keep <- st[st$id != sid, , drop = FALSE]
+      googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "students")
 
-    TRUE
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] delete_student: ", conditionMessage(e))
     FALSE
@@ -526,6 +800,12 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
   scan_value <- trimws(scan_value)
 
   tryCatch({
+    if (is.na(eid) || !nzchar(scan_value)) {
+      stop("A scan value and active event are required.", call. = FALSE)
+    }
+    if (is.na(scanner) || !scanner %in% c(0L, 1L, 2L)) scanner <- 1L
+
+    with_db_lock("database", function() {
     # Read students for this event
     all_students <- read_tab("students")
     if (nrow(all_students) == 0L) all_students <- data.frame()
@@ -553,7 +833,7 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
                                    evt_students$custom_qr_code == scan_value, , drop = FALSE]
         if (nrow(match_qr) > 0L) {
           student <- match_qr[1, , drop = FALSE]
-          match_field <- "custom_qr_code"
+          match_field <- "qr_code"
         }
       }
     }
@@ -567,7 +847,7 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
         event_id       = as.character(eid),
         student_id     = "",
         scan_value     = scan_value,
-        match_type     = "",
+        match_type     = "not_found",
         scanner_number = as.character(scanner),
         scanned_at     = now_ts,
         stringsAsFactors = FALSE
@@ -590,7 +870,7 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
         event_id       = as.character(eid),
         student_id     = as.character(sid),
         scan_value     = scan_value,
-        match_type     = match_field,
+        match_type     = "duplicate",
         scanner_number = as.character(scanner),
         scanned_at     = now_ts,
         stringsAsFactors = FALSE
@@ -608,15 +888,13 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
       ))
     }
 
-    # Success: mark checked in
-    df_all <- read_tab("students")
-    df_all$id <- as.integer(df_all$id)
-    row_idx <- sheet_row_index(df_all, sid)
+    # Success: mark checked in using the same locked snapshot.
+    row_idx <- sheet_row_index(all_students, sid)
     if (!is.null(row_idx)) {
       df_idx <- row_idx - 1L
-      df_all$checked_in[df_idx]    <- "1"
-      df_all$checked_in_at[df_idx] <- now_ts
-      updated_row <- df_all[df_idx, , drop = FALSE]
+      all_students$checked_in[df_idx]    <- "1"
+      all_students$checked_in_at[df_idx] <- now_ts
+      updated_row <- all_students[df_idx, , drop = FALSE]
       range_str <- paste0("students!A", row_idx, ":K", row_idx)
       googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
                                  range = range_str, col_names = FALSE)
@@ -640,7 +918,7 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
     student$checked_in_at[1] <- now_ts
 
     team_part <- if (!is.na(student$team[1]) && nchar(student$team[1]) > 0) {
-      paste0(" \u2014 Team ", student$team[1])
+      paste0(" \u2014 ", student$team[1])
     } else {
       ""
     }
@@ -652,6 +930,7 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
       message     = paste0("Welcome, ", student$first_name[1], " ",
                            student$last_name[1], team_part)
     )
+    })
   }, error = function(e) {
     warning("[db.R] checkin_student: ", conditionMessage(e))
     list(
@@ -672,8 +951,8 @@ checkin_student <- function(con = NULL, scan_value, event_id, scanner_number = 1
 #' @param con Ignored.
 #' @param event_id Integer.
 #' @param limit Integer or NULL.
-#' @return A data.frame with scanned_at, scanner_number, scan_value,
-#'   first_name, last_name, team.
+#' @return A data.frame with scan identifiers, match type, timestamp, scanner,
+#'   raw value, and joined student display fields.
 get_checkin_log <- function(con = NULL, event_id, limit = NULL) {
   tryCatch({
     cl <- read_tab("checkin_log")
@@ -703,7 +982,9 @@ get_checkin_log <- function(con = NULL, event_id, limit = NULL) {
 
     result <- data.frame(
       id             = cl$id,
+      student_id     = cl$student_id,
       scan_value     = cl$scan_value,
+      match_type     = cl$match_type,
       scanner_number = cl$scanner_number,
       scanned_at     = cl$scanned_at,
       first_name     = cl$first_name,
@@ -831,8 +1112,12 @@ get_checkin_timeline <- function(con = NULL, event_id) {
                         cumulative_count = integer(0)))
     }
 
-    # Only successful check-ins (those with a student_id)
-    evt_cl <- evt_cl[!is.na(evt_cl$student_id) & evt_cl$student_id != "", , drop = FALSE]
+    # Only first-time successful check-ins; exclude duplicates and misses.
+    evt_cl <- evt_cl[
+      !is.na(evt_cl$student_id) & nzchar(evt_cl$student_id) &
+        evt_cl$match_type %in% c("asu_id", "qr_code"),
+      , drop = FALSE
+    ]
     if (nrow(evt_cl) == 0L) {
       return(data.frame(time_bucket = as.POSIXct(character(0)),
                         cumulative_count = integer(0)))
@@ -896,40 +1181,49 @@ get_badge_template <- function(con = NULL, event_id) {
 #' @return Logical TRUE on success, FALSE on failure.
 save_badge_template <- function(con = NULL, event_id, template_list) {
   tryCatch({
-    eid  <- as.integer(event_id)
-    json <- as.character(jsonlite::toJSON(template_list, auto_unbox = TRUE))
+    with_db_lock("database", function() {
+      eid  <- as.integer(event_id)
+      json <- as.character(jsonlite::toJSON(template_list, auto_unbox = TRUE))
 
-    df <- read_tab("id_badge_templates")
-    if (nrow(df) > 0L) {
-      df$event_id <- as.integer(df$event_id)
-    }
-
-    existing <- if (nrow(df) > 0L) df[df$event_id == eid, , drop = FALSE]
-               else data.frame()
-
-    if (nrow(existing) == 0L) {
-      new_row <- data.frame(
-        id            = as.character(next_id("id_badge_templates")),
-        event_id      = as.character(eid),
-        template_json = json,
-        updated_at    = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
-        stringsAsFactors = FALSE
-      )
-      googlesheets4::sheet_append(get_sheet_id(), new_row, sheet = "id_badge_templates")
-    } else {
-      row_idx <- sheet_row_index(df, existing$id[1])
-      if (!is.null(row_idx)) {
-        df_idx <- row_idx - 1L
-        df$template_json[df_idx] <- json
-        df$updated_at[df_idx]    <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
-        updated_row <- df[df_idx, , drop = FALSE]
-        range_str <- paste0("id_badge_templates!A", row_idx, ":D", row_idx)
-        googlesheets4::range_write(get_sheet_id(), updated_row,
-                                   sheet = "id_badge_templates",
-                                   range = range_str, col_names = FALSE)
+      df <- read_tab("id_badge_templates")
+      if (nrow(df) > 0L) {
+        df$event_id <- as.integer(df$event_id)
       }
-    }
-    TRUE
+
+      existing <- if (nrow(df) > 0L) df[df$event_id == eid, , drop = FALSE]
+                  else data.frame()
+
+      if (nrow(existing) == 0L) {
+        new_id <- if (nrow(df) == 0L) 1L else {
+          max_id <- suppressWarnings(max(as.integer(df$id), na.rm = TRUE))
+          if (is.finite(max_id)) as.integer(max_id + 1L) else 1L
+        }
+        new_row <- data.frame(
+          id            = as.character(new_id),
+          event_id      = as.character(eid),
+          template_json = json,
+          updated_at    = format(Sys.time(), "%Y-%m-%d %H:%M:%S"),
+          stringsAsFactors = FALSE
+        )
+        googlesheets4::sheet_append(
+          get_sheet_id(), new_row, sheet = "id_badge_templates"
+        )
+      } else {
+        row_idx <- sheet_row_index(df, existing$id[1])
+        if (!is.null(row_idx)) {
+          df_idx <- row_idx - 1L
+          df$template_json[df_idx] <- json
+          df$updated_at[df_idx] <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+          updated_row <- df[df_idx, , drop = FALSE]
+          range_str <- paste0("id_badge_templates!A", row_idx, ":D", row_idx)
+          googlesheets4::range_write(
+            get_sheet_id(), updated_row, sheet = "id_badge_templates",
+            range = range_str, col_names = FALSE
+          )
+        }
+      }
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] save_badge_template: ", conditionMessage(e))
     FALSE
@@ -943,12 +1237,16 @@ save_badge_template <- function(con = NULL, event_id, template_list) {
 #' @return Logical TRUE on success, FALSE on failure.
 delete_badge_template <- function(con = NULL, event_id) {
   tryCatch({
-    df <- read_tab("id_badge_templates")
-    if (nrow(df) == 0L) return(TRUE)
-    df$event_id <- as.integer(df$event_id)
-    keep <- df[df$event_id != as.integer(event_id), , drop = FALSE]
-    googlesheets4::sheet_write(keep, ss = get_sheet_id(), sheet = "id_badge_templates")
-    TRUE
+    with_db_lock("database", function() {
+      df <- read_tab("id_badge_templates")
+      if (nrow(df) == 0L) return(TRUE)
+      df$event_id <- as.integer(df$event_id)
+      keep <- df[df$event_id != as.integer(event_id), , drop = FALSE]
+      googlesheets4::sheet_write(
+        keep, ss = get_sheet_id(), sheet = "id_badge_templates"
+      )
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] delete_badge_template: ", conditionMessage(e))
     FALSE
@@ -966,18 +1264,24 @@ delete_badge_template <- function(con = NULL, event_id) {
 #' @return Logical TRUE on success, FALSE on failure.
 update_student_team <- function(student_id, new_team) {
   tryCatch({
-    df <- read_tab("students")
-    row_idx <- sheet_row_index(df, as.integer(student_id))
-    if (is.null(row_idx)) return(FALSE)
+    with_db_lock("database", function() {
+      clean_team <- trimws(as.character(new_team))
+      if (nchar(clean_team) > 100L) return(FALSE)
+      df <- read_tab("students")
+      row_idx <- sheet_row_index(df, as.integer(student_id))
+      if (is.null(row_idx)) return(FALSE)
 
-    df_idx <- row_idx - 1L
-    df$team[df_idx] <- new_team
+      df_idx <- row_idx - 1L
+      df$team[df_idx] <- clean_team
 
-    updated_row <- df[df_idx, , drop = FALSE]
-    range_str <- paste0("students!A", row_idx, ":K", row_idx)
-    googlesheets4::range_write(get_sheet_id(), updated_row, sheet = "students",
-                               range = range_str, col_names = FALSE)
-    TRUE
+      updated_row <- df[df_idx, , drop = FALSE]
+      range_str <- paste0("students!A", row_idx, ":K", row_idx)
+      googlesheets4::range_write(
+        get_sheet_id(), updated_row, sheet = "students",
+        range = range_str, col_names = FALSE
+      )
+      TRUE
+    })
   }, error = function(e) {
     warning("[db.R] update_student_team: ", conditionMessage(e))
     FALSE
@@ -1067,19 +1371,22 @@ get_stranded_students <- function(event_id, min_size = 3L) {
 #' @return Integer. Number of students updated.
 dissolve_team <- function(event_id, team_name) {
   tryCatch({
-    df <- read_tab("students")
-    df$event_id <- as.integer(df$event_id)
-    df$id       <- as.integer(df$id)
-    members <- df[df$event_id == as.integer(event_id) &
-                  !is.na(df$team) & df$team == team_name, , drop = FALSE]
-    if (nrow(members) == 0L) return(0L)
+    with_db_lock("database", function() {
+      df <- read_tab("students")
+      if (nrow(df) == 0L) return(0L)
+      event_ids <- suppressWarnings(as.integer(df$event_id))
+      member_indices <- which(
+        event_ids == as.integer(event_id) &
+          !is.na(df$team) & df$team == team_name
+      )
+      if (length(member_indices) == 0L) return(0L)
 
-    count <- 0L
-    for (i in seq_len(nrow(members))) {
-      ok <- update_student_team(members$id[i], "")
-      if (ok) count <- count + 1L
-    }
-    count
+      df$team[member_indices] <- ""
+      googlesheets4::sheet_write(
+        df, ss = get_sheet_id(), sheet = "students"
+      )
+      as.integer(length(member_indices))
+    })
   }, error = function(e) {
     warning("[db.R] dissolve_team: ", conditionMessage(e))
     0L

@@ -7,6 +7,14 @@
 # Last Modified: May 2026
 # =============================================================================
 
+if (!identical(Sys.getenv("ALLOW_SEED_DATA"), "TRUE")) {
+  stop(
+    "Seeding is disabled by default. Set ALLOW_SEED_DATA=TRUE only for a ",
+    "dedicated demo Google Sheet, then rerun this script.",
+    call. = FALSE
+  )
+}
+
 cat("Loading app environment...\n")
 source("global.R")
 
@@ -40,7 +48,7 @@ datafest_students <- data.frame(
               "psharma", "qtaylor", "rgarcia", "swilson", "tmoore")),
     "@asu.edu"
   ),
-  team = rep(c("Team 1", "Team 2", "Team 3", "Team 4"), each = 5),
+  team = rep(c("Team 1", "Team 2", "Team 3"), length.out = 20),
   stringsAsFactors = FALSE
 )
 
@@ -57,7 +65,7 @@ for (i in seq_len(nrow(datafest_students))) {
     team       = s$team
   )
   student_ids[i] <- sid
-  cat("  Added:", s$first_name, s$last_name, "(ID:", sid, ")\n")
+  cat("  Added student", i, "of", nrow(datafest_students), "\n")
 }
 
 # Check in 12 of the 20 students with timestamps between 9am-11am today
@@ -86,19 +94,21 @@ mc_id <- create_event(
 
 math_students <- data.frame(
   first_name = c("Alice", "Brandon", "Claire", "Derek",
-                  "Elena", "Frank", "Grace", "Henry"),
+                  "Elena", "Frank", "Grace", "Henry", "Irene", "Jamal"),
   last_name = c("Thompson", "Lee", "Jackson", "White",
-                 "Rodriguez", "Campbell", "Mitchell", "Scott"),
-  asu_id = sprintf("12%06d", seq(200001, 200008)),
+                 "Rodriguez", "Campbell", "Mitchell", "Scott", "Young", "Reed"),
+  asu_id = sprintf("12%06d", seq(200001, 200010)),
   email = paste0(
     tolower(c("athompson", "blee", "cjackson", "dwhite",
-              "erodriguez", "fcampbell", "gmitchell", "hscott")),
+              "erodriguez", "fcampbell", "gmitchell", "hscott",
+              "iyoung", "jreed")),
     "@asu.edu"
   ),
+  team = rep(c("Team 1", "Team 2", "Team 3"), length.out = 10),
   stringsAsFactors = FALSE
 )
 
-cat("Adding 8 students to Math Competition...\n")
+cat("Adding 10 students to Math Competition...\n")
 for (i in seq_len(nrow(math_students))) {
   s <- math_students[i, ]
   sid <- create_student(
@@ -106,11 +116,23 @@ for (i in seq_len(nrow(math_students))) {
     first_name = s$first_name,
     last_name  = s$last_name,
     asu_id     = s$asu_id,
-    email      = s$email
+    email      = s$email,
+    team       = s$team
   )
-  cat("  Added:", s$first_name, s$last_name, "(ID:", sid, ")\n")
+  cat("  Added student", i, "of", nrow(math_students), "\n")
+}
+
+cat("Checking in 3 Math Competition students...\n")
+for (idx in 1:3) {
+  result <- checkin_student(
+    scan_value = math_students$asu_id[idx],
+    event_id = mc_id,
+    scanner_number = sample(1:2, 1)
+  )
+  cat("  Processed demo check-in", idx, "of 3 ->", result$status, "\n")
 }
 
 cat("\nSeed data complete!\n")
 cat("  DataFest 2026: 20 students, 12 checked in\n")
-cat("  Math Competition Spring 2026: 8 students, 0 checked in\n")
+cat("  Math Competition Spring 2026: 10 students, 3 checked in\n")
+cat("  Total: 30 students, 15 checked in, 3 team labels\n")

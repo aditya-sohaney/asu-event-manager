@@ -24,15 +24,28 @@ library(lubridate)
 if (nchar(Sys.getenv("GOOGLE_SHEET_ID")) == 0L && file.exists(".Renviron")) {
   readRenviron(".Renviron")
 }
-SHEET_ID <<- Sys.getenv("GOOGLE_SHEET_ID")
+APP_GOOGLE_SHEET_ID <- Sys.getenv("GOOGLE_SHEET_ID")
+if (!nzchar(APP_GOOGLE_SHEET_ID)) {
+  stop("GOOGLE_SHEET_ID is not configured. See README.md for setup instructions.")
+}
 json_path <- Sys.getenv("GOOGLE_APPLICATION_CREDENTIALS")
 if (nchar(json_path) > 0 && file.exists(json_path)) {
   googlesheets4::gs4_auth(path = json_path)
 } else {
   json_content <- Sys.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
+  if (!nzchar(json_content)) {
+    stop(
+      "Google credentials are not configured. Set GOOGLE_APPLICATION_CREDENTIALS ",
+      "or GOOGLE_SERVICE_ACCOUNT_JSON."
+    )
+  }
   tmp <- tempfile(fileext = ".json")
-  writeLines(json_content, tmp)
-  googlesheets4::gs4_auth(path = tmp)
+  writeLines(json_content, tmp, useBytes = TRUE)
+  Sys.chmod(tmp, mode = "0600")
+  tryCatch(
+    googlesheets4::gs4_auth(path = tmp),
+    finally = unlink(tmp, force = TRUE)
+  )
 }
 
 # -- Source helper files -------------------------------------------------------

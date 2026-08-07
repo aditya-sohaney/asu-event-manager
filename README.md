@@ -1,105 +1,118 @@
 # ASU SoMSS Event Manager
 
-A Shiny-based event management system built for the Arizona State University School of Mathematical & Statistical Sciences. Manage events, register students, check in attendees with USB barcode scanners, design printable ID badges, and view real-time analytics — all backed by Google Sheets.
+Production-oriented R Shiny software for creating events, registering students, printing QR badges, checking attendees in, managing teams, and exporting attendance data. Google Sheets is the persistent data store so records survive app restarts and shinyapps.io redeployments.
 
-The app runs locally or on shinyapps.io and is designed for single-user operation (e.g., a professor or department coordinator). It supports dual USB HID barcode scanners for simultaneous check-in at registration tables, generates unique QR codes per student, and prints Avery 5395 badge sheets.
+## Current capabilities
 
-## Local Setup
+- Event create/edit/delete with one persistently active event
+- Manual student entry and validated CSV import
+- Unique QR tokens in the form `ASUEVENT-{event_id}-{student_id}-{random6}`
+- Check-in by the student’s stored ASU ID value, generated QR badge, or manual search
+- Explicit success, duplicate, not-found, and error scan outcomes
+- Team status, stranded-student regrouping, and ghost-team cleanup
+- Badge designer with protected image upload and private in-browser print preview
+- Avery 5395 eight-up and optional credit-card ten-up print layouts
+- Attendance, missing-student, scan-log, and full-data backup exports
+- Shared refresh state across modules and serialized writes for concurrent sessions
 
-1. **Clone the repository**
-   ```bash
-   git clone <repo-url>
-   cd asu-event-manager
-   ```
+## Scanner compatibility
 
-2. **Install R** (>= 4.3.0) and ensure `Rscript` is on your PATH.
+The app works with a handheld **2D scanner configured as a USB/Bluetooth HID keyboard wedge**. It must be able to decode QR Code symbols and send an Enter/Return suffix after each scan. No custom driver or scanner SDK is required.
 
-3. **Install dependencies**
-   ```r
-   # If using renv:
-   renv::restore()
+Important operational details:
 
-   # Or install manually:
-   install.packages(c(
-     "shiny", "bslib", "shinyjs", "googlesheets4", "DT", "dplyr",
-     "readr", "openxlsx", "ggplot2", "htmltools", "jsonlite",
-     "lubridate", "qrcode", "base64enc", "later"
-   ))
-   ```
+- A 1D-only scanner cannot read the app’s generated QR badges.
+- Click the scanner input once before scanning. The app clears and refocuses it after each scan.
+- Two HID scanners connected to one computer are indistinguishable keyboards and type into whichever field currently has OS focus. For genuinely simultaneous two-volunteer check-in, use two browser stations/devices, both connected to the same deployed app and Google Sheet.
+- Before event day, test the exact scanner with one printed badge at the intended print scale and verify that it sends Enter automatically.
 
-4. **Set up `.Renviron`** in the project root:
-   ```
-   GOOGLE_SHEET_ID=<your-google-sheet-id>
-   GOOGLE_APPLICATION_CREDENTIALS=<path-to-service-account-json>
-   ```
+## Local setup
 
-5. **Run the app**
-   ```r
-   shiny::runApp()
-   ```
+Prerequisites: R 4.3 or newer, a Google Sheet, and a Google Cloud service account with Google Sheets API access.
 
-## Google Sheets Setup
-
-1. Create a new Google Sheet (or use an existing one).
-2. Create a Google Cloud service account with the Google Sheets API enabled.
-3. Download the service account JSON key file.
-4. Share the Google Sheet with the service account email (Editor access).
-5. Set `GOOGLE_SHEET_ID` and `GOOGLE_APPLICATION_CREDENTIALS` in `.Renviron`.
-6. On first launch, the app automatically creates four tabs: `events`, `students`, `id_badge_templates`, `checkin_log`.
-
-## Scanner Setup
-
-1. Plug in one or two USB HID barcode scanners (keyboard-wedge type, e.g., EY-H2).
-2. Open the app and navigate to the **Check-in** tab.
-3. Click the Scanner 1 or Scanner 2 input field.
-4. Start scanning — barcodes are auto-submitted on Enter.
-5. For manual check-in, use the **Manual Check-in** button.
-
-## Seed Data
-
-To populate the app with sample data for testing:
-
-```r
-source("data/seed_data.R")
+```bash
+git clone https://github.com/aditya-sohaney/asu-event-manager.git
+cd asu-event-manager
+Rscript -e 'install.packages("renv"); renv::restore()'
 ```
 
-This creates two events with 28 total students and 12 pre-checked-in records.
+Share the target Google Sheet with the service-account email as Editor. Then create a project-local `.Renviron` file:
 
-## Deployment to shinyapps.io
-
-1. Install `rsconnect`: `install.packages("rsconnect")`
-2. Configure your shinyapps.io account: `rsconnect::setAccountInfo(...)`
-3. Set environment variables in the shinyapps.io dashboard (`GOOGLE_SHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON`).
-4. Run: `source("deploy.R")`
-
-**Note:** For shinyapps.io, embed the service account JSON content in `GOOGLE_SERVICE_ACCOUNT_JSON` env var instead of a file path, since file system access is restricted.
-
-## Project Structure
-
-```
-asu-event-manager/
-├── app.R                  # UI + server definition
-├── global.R               # Package loading, file sourcing, DB init
-├── R/
-│   ├── ui_theme.R         # ASU brand colors and bslib theme
-│   ├── db.R               # All Google Sheets CRUD operations
-│   ├── qr_utils.R         # QR code generation
-│   ├── badge_render.R     # Badge HTML rendering for preview & print
-│   ├── mod_events.R       # Event CRUD module
-│   ├── mod_students.R     # Student registration module
-│   ├── mod_scanner.R      # Barcode scanner check-in module
-│   ├── mod_id_designer.R  # Badge designer module
-│   └── mod_reports.R      # Analytics & reports module
-├── www/
-│   ├── styles.css         # Custom CSS
-│   └── asu_logo.png       # ASU logo
-├── data/
-│   └── seed_data.R        # Sample data generator
-├── deploy.R               # One-command shinyapps.io deployment
-├── DESCRIPTION            # Package metadata for deployment
-└── .gitignore
+```text
+GOOGLE_SHEET_ID=your-google-sheet-id
+GOOGLE_APPLICATION_CREDENTIALS=/absolute/path/to/service-account.json
 ```
 
-## Version
+Protect both credential files:
 
-1.0.0 — Google Sheets backend, full module implementation.
+```bash
+chmod 600 .Renviron /absolute/path/to/service-account.json
+```
+
+Run the app:
+
+```bash
+Rscript -e 'shiny::runApp(host="127.0.0.1", port=7878, launch.browser=TRUE)'
+```
+
+On first launch the app creates or verifies four tabs: `events`, `students`, `id_badge_templates`, and `checkin_log`. Existing installations are migrated idempotently to correct legacy scan-result labels and persist an active event.
+
+## CSV import
+
+The required columns are `first_name` and `last_name`. Optional columns are `asu_id`, `email`, and `team`. Download the canonical template from the Students tab. Imports reject wrong file types, oversized files, missing names, invalid records, and duplicate ASU IDs within the event.
+
+## Printing badges
+
+The default stock is Avery 5395: 3-3/8 × 2-1/3 inches, eight badges per US Letter sheet. The designer also offers a 3.375 × 2.125-inch, ten-up credit-card layout for compatible stock. Print at **100% / Actual Size** with browser headers and footers disabled; do not use “Fit to page.” Always test one sheet on plain paper before loading badge stock.
+
+The print preview is sent to the active browser as a temporary Blob URL. It is not written into `www/` and is not exposed as a public app URL.
+
+## Tests
+
+Run the regression suite from the project root:
+
+```bash
+Rscript --vanilla tests/testthat.R
+```
+
+The suite covers scanner outcomes, QR contracts, badge payload privacy and pagination, timeline accuracy, active-event persistence, form and upload validation, and all Shiny module initialization paths.
+
+For an isolated demo Sheet only, `ALLOW_SEED_DATA=TRUE Rscript data/seed_data.R` creates two events, 30 students across three team labels, and 15 successful check-ins. The explicit flag prevents accidental seeding of the production Sheet.
+
+## shinyapps.io deployment
+
+1. Restore dependencies with `renv::restore()`.
+2. Configure the publisher once with `rsconnect::setAccountInfo(...)`.
+3. In the deployed app settings, define:
+   - `GOOGLE_SHEET_ID`
+   - `GOOGLE_SERVICE_ACCOUNT_JSON` containing the full service-account JSON
+4. Restrict the app to authorized staff before using real student data.
+5. Deploy from the project root with `source("deploy.R")`.
+
+The `.rscignore` manifest excludes local secrets, tests, the old SQLite file, backups, locks, and generated badge files from the bundle.
+
+## Security and operations
+
+- Never commit `.Renviron` or service-account JSON.
+- Keep the deployed app private or behind institutional authentication/access controls.
+- Grant the service account access only to the dedicated event-data Sheet.
+- Use Reports → Full Data Backup before bulk changes and after each event.
+- Scan logs contain raw identifiers and are sensitive student records; limit Sheet and app access accordingly.
+
+See [HANDOFF.md](HANDOFF.md) for the deployment acceptance checklist and [SECURITY.md](SECURITY.md) for disclosure and data-handling guidance.
+
+## Architecture
+
+```text
+app.R                     app shell and shared reactive state
+global.R                  dependencies, auth, schema initialization
+R/db.R                    all Google Sheets reads/writes and data rules
+R/qr_utils.R              QR token and PNG generation
+R/badge_render.R          safe badge HTML and print pagination
+R/mod_*.R                 isolated Shiny feature modules
+www/styles.css            ASU brand and responsive styling
+tests/testthat/            regression and module smoke tests
+deploy.R / .rscignore     controlled shinyapps.io deployment
+```
+
+Version 1.1.0.

@@ -66,13 +66,45 @@ mod_reports_ui <- function(id) {
           bslib::nav_panel(
             title = "Team Breakdown",
             shiny::plotOutput(ns("chart_teams"), height = "320px")
+          ),
+          bslib::nav_panel(
+            title = "Scanner Activity",
+            shiny::plotOutput(ns("chart_scanners"), height = "320px")
           )
         )
       )
     ),
 
     # =========================================================================
-    # SECTION 3: Student roster table
+    # SECTION 3: Operational exports
+    # =========================================================================
+    bslib::card(
+      class = "mb-3",
+      bslib::card_header(shiny::h5("Operational Exports", class = "mb-0")),
+      bslib::card_body(
+        shiny::div(
+          class = "d-flex flex-wrap gap-2",
+          shiny::downloadButton(
+            ns("export_missing_csv"),
+            label = shiny::tagList(shiny::icon("user-clock"), "Missing Students CSV"),
+            class = "btn btn-outline-danger"
+          ),
+          shiny::downloadButton(
+            ns("export_scan_log_csv"),
+            label = shiny::tagList(shiny::icon("barcode"), "Full Scan Log CSV"),
+            class = "btn btn-outline-secondary"
+          ),
+          shiny::downloadButton(
+            ns("export_backup"),
+            label = shiny::tagList(shiny::icon("database"), "Full Data Backup"),
+            class = "btn btn-outline-primary"
+          )
+        )
+      )
+    ),
+
+    # =========================================================================
+    # SECTION 4: Student roster table
     # =========================================================================
     bslib::card(
       class = "mb-3",
@@ -107,7 +139,7 @@ mod_reports_ui <- function(id) {
     ),
 
     # =========================================================================
-    # SECTION 4: Scan log table
+    # SECTION 5: Scan log table
     # =========================================================================
     bslib::card(
       class = "mb-3",
@@ -125,8 +157,10 @@ mod_reports_ui <- function(id) {
 #' @param id Character. The module namespace ID.
 #' @param active_event A `reactiveVal` holding the currently active event row
 #'   or NULL.
+#' @param data_version Shared reactive counter used to invalidate report data
+#'   after changes elsewhere in the app.
 #' @return NULL (invisible).
-mod_reports_server <- function(id, active_event) {
+mod_reports_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -156,6 +190,7 @@ mod_reports_server <- function(id, active_event) {
     # Reactive: students for active event
     # =========================================================================
     students_data <- shiny::reactive({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       get_students_for_event(event_id = evt$id)
@@ -166,6 +201,7 @@ mod_reports_server <- function(id, active_event) {
     # =========================================================================
     kpi_stats <- shiny::reactive({
       shiny::invalidateLater(10000)
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) {
         return(list(total = 0L, checked_in = 0L, not_checked_in = 0L, pct = 0))
@@ -192,6 +228,7 @@ mod_reports_server <- function(id, active_event) {
 
     # -- Check-in Timeline (area/line chart) --
     output$chart_timeline <- shiny::renderPlot({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) {
         plot.new()
@@ -225,6 +262,7 @@ mod_reports_server <- function(id, active_event) {
 
     # -- Team Breakdown (horizontal bar chart) --
     output$chart_teams <- shiny::renderPlot({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) {
         plot.new()
@@ -264,6 +302,49 @@ mod_reports_server <- function(id, active_event) {
         ggplot2::theme(
           plot.title = ggplot2::element_text(face = "bold", color = ASU_DARK),
           legend.position = "top",
+          panel.grid.minor = ggplot2::element_blank()
+        )
+    })
+
+    # -- Scanner activity (all scan attempts, including duplicates/misses) --
+    output$chart_scanners <- shiny::renderPlot({
+      if (!is.null(data_version)) data_version()
+      evt <- active_event()
+      if (is.null(evt)) {
+        plot.new()
+        text(0.5, 0.5, "No active event selected.", cex = 1.3, col = ASU_GRAY)
+        return()
+      }
+
+      scanner_stats <- get_scanner_stats(event_id = evt$id)
+      if (nrow(scanner_stats) == 0L) {
+        plot.new()
+        text(0.5, 0.5, "No scanner activity recorded yet.",
+             cex = 1.2, col = ASU_GRAY)
+        return()
+      }
+
+      scanner_stats$station <- ifelse(
+        scanner_stats$scanner_number == 0L,
+        "Manual",
+        paste("Scanner", scanner_stats$scanner_number)
+      )
+      ggplot2::ggplot(
+        scanner_stats,
+        ggplot2::aes(x = station, y = scans, fill = station)
+      ) +
+        ggplot2::geom_col(width = 0.62, show.legend = FALSE) +
+        ggplot2::geom_text(ggplot2::aes(label = scans), vjust = -0.35,
+                           fontface = "bold") +
+        ggplot2::scale_fill_manual(values = rep(
+          c(ASU_MAROON, ASU_GOLD, STATUS_INFO),
+          length.out = nrow(scanner_stats)
+        )) +
+        ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.12))) +
+        ggplot2::labs(x = NULL, y = "Scan Attempts", title = "Activity by Station") +
+        ggplot2::theme_minimal(base_size = 13) +
+        ggplot2::theme(
+          plot.title = ggplot2::element_text(face = "bold", color = ASU_DARK),
           panel.grid.minor = ggplot2::element_blank()
         )
     })
@@ -329,7 +410,7 @@ mod_reports_server <- function(id, active_event) {
 
       DT::datatable(
         display,
-        escape    = FALSE,
+        escape    = c(1, 2, 3, 5),
         rownames  = FALSE,
         selection = "none",
         class     = "table table-striped table-hover",
@@ -348,6 +429,7 @@ mod_reports_server <- function(id, active_event) {
     # SECTION 4: Scan log table
     # =========================================================================
     output$scan_log_table <- DT::renderDT({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) {
         empty <- data.frame(
@@ -374,14 +456,16 @@ mod_reports_server <- function(id, active_event) {
                              )))
       }
 
-      # Determine result badge for each scan
-      result_badge <- function(first_name, last_name) {
-        has_name <- !is.na(first_name) && nchar(first_name) > 0
-        if (has_name) {
-          '<span class="badge bg-success">Success</span>'
-        } else {
-          '<span class="badge bg-danger">Not Found</span>'
-        }
+      # Determine result badge from the persisted outcome.
+      result_badge <- function(match_type) {
+        switch(
+          as.character(match_type),
+          "asu_id" = '<span class="badge bg-success">ASU ID</span>',
+          "qr_code" = '<span class="badge bg-success">QR Code</span>',
+          "duplicate" = '<span class="badge bg-warning text-dark">Duplicate</span>',
+          "not_found" = '<span class="badge bg-danger">Not Found</span>',
+          '<span class="badge bg-secondary">Error</span>'
+        )
       }
 
       student_name <- ifelse(
@@ -391,7 +475,7 @@ mod_reports_server <- function(id, active_event) {
       )
 
       result_badges <- vapply(seq_len(nrow(log_df)), function(i) {
-        result_badge(log_df$first_name[i], log_df$last_name[i])
+        result_badge(log_df$match_type[i])
       }, character(1))
 
       display <- data.frame(
@@ -406,7 +490,7 @@ mod_reports_server <- function(id, active_event) {
 
       DT::datatable(
         display,
-        escape    = FALSE,
+        escape    = c(1, 2, 3, 4),
         rownames  = FALSE,
         selection = "none",
         class     = "table table-striped table-sm",
@@ -424,6 +508,7 @@ mod_reports_server <- function(id, active_event) {
 
     #' Helper: build export data frame for active event students
     export_data <- shiny::reactive({
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       df <- get_students_for_event(event_id = evt$id)
@@ -479,6 +564,58 @@ mod_reports_server <- function(id, active_event) {
       content = function(file) {
         df <- export_data()
         readr::write_csv(df, file)
+      }
+    )
+
+    output$export_missing_csv <- shiny::downloadHandler(
+      filename = function() {
+        evt <- active_event()
+        ename <- if (!is.null(evt)) gsub("[^a-zA-Z0-9]", "_", evt$name) else "report"
+        paste0(ename, "_missing_students_", Sys.Date(), ".csv")
+      },
+      content = function(file) {
+        df <- export_data()
+        if (nrow(df) > 0L) {
+          df <- df[df[["Checked In"]] == "No", , drop = FALSE]
+        }
+        readr::write_csv(df, file)
+      }
+    )
+
+    output$export_scan_log_csv <- shiny::downloadHandler(
+      filename = function() {
+        evt <- active_event()
+        ename <- if (!is.null(evt)) gsub("[^a-zA-Z0-9]", "_", evt$name) else "report"
+        paste0(ename, "_scan_log_", Sys.Date(), ".csv")
+      },
+      content = function(file) {
+        evt <- active_event()
+        df <- if (is.null(evt)) data.frame() else get_checkin_log(event_id = evt$id)
+        readr::write_csv(df, file)
+      }
+    )
+
+    output$export_backup <- shiny::downloadHandler(
+      filename = function() paste0("asu_event_manager_backup_", Sys.Date(), ".xlsx"),
+      content = function(file) {
+        wb <- openxlsx::createWorkbook()
+        tabs <- c("events", "students", "id_badge_templates", "checkin_log")
+        for (tab in tabs) {
+          df <- read_tab(tab)
+          if (ncol(df) == 0L) df <- data.frame(Message = "No rows")
+          openxlsx::addWorksheet(wb, tab)
+          openxlsx::writeData(wb, tab, df)
+          header_style <- openxlsx::createStyle(
+            fontColour = "#FFFFFF", fgFill = ASU_MAROON,
+            textDecoration = "bold"
+          )
+          openxlsx::addStyle(
+            wb, tab, header_style, rows = 1,
+            cols = seq_len(ncol(df)), gridExpand = TRUE
+          )
+          openxlsx::setColWidths(wb, tab, cols = seq_len(ncol(df)), widths = "auto")
+        }
+        openxlsx::saveWorkbook(wb, file, overwrite = TRUE)
       }
     )
 

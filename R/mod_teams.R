@@ -23,8 +23,10 @@ mod_teams_ui <- function(id) {
 #' @param id Character. The module namespace ID.
 #' @param active_event A `reactiveVal` holding the currently active event row
 #'   or NULL.
+#' @param data_version Shared reactive counter used to invalidate other modules
+#'   after a team assignment changes.
 #' @return NULL (invisible).
-mod_teams_server <- function(id, active_event) {
+mod_teams_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -33,6 +35,7 @@ mod_teams_server <- function(id, active_event) {
     # =========================================================================
     team_data <- shiny::reactive({
       shiny::invalidateLater(15000)
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       get_team_stats(event_id = evt$id)
@@ -43,6 +46,9 @@ mod_teams_server <- function(id, active_event) {
 
     force_refresh <- function() {
       refresh_trigger(refresh_trigger() + 1L)
+      if (!is.null(data_version)) {
+        data_version(shiny::isolate(data_version()) + 1L)
+      }
     }
 
     # =========================================================================
@@ -142,6 +148,7 @@ mod_teams_server <- function(id, active_event) {
     # =========================================================================
     output$team_status_table <- DT::renderDT({
       refresh_trigger()
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(DT::datatable(data.frame()))
 
@@ -202,7 +209,7 @@ mod_teams_server <- function(id, active_event) {
       DT::datatable(
         display,
         rownames = FALSE,
-        escape = FALSE,
+        escape = c(1, 2, 3, 4),
         selection = "none",
         options = list(
           dom = "t",
@@ -220,6 +227,7 @@ mod_teams_server <- function(id, active_event) {
     # =========================================================================
     stranded_data <- shiny::reactive({
       refresh_trigger()
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       min_size <- if (!is.null(input$min_team_size)) input$min_team_size else 3L
@@ -288,6 +296,11 @@ mod_teams_server <- function(id, active_event) {
         shiny::showNotification("Enter a team name.", type = "warning")
         return()
       }
+      if (nchar(new_name) > 100L) {
+        shiny::showNotification("Team names must be 100 characters or fewer.",
+                                type = "warning")
+        return()
+      }
 
       selected_rows <- input$stranded_table_rows_selected
       df <- stranded_data()
@@ -316,6 +329,7 @@ mod_teams_server <- function(id, active_event) {
     # =========================================================================
     ghost_data <- shiny::reactive({
       refresh_trigger()
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
 

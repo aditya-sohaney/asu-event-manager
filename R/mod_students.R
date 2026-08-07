@@ -67,13 +67,57 @@ mod_students_ui <- function(id) {
   )
 }
 
+#' Validate student form values before a write
+#'
+#' @param first Character. First name.
+#' @param last Character. Last name.
+#' @param asu Character. Optional ASU ID.
+#' @param email Character. Optional email.
+#' @param team Character. Optional team.
+#' @param event_id Integer or NULL for duplicate checking.
+#' @param exclude_student_id Integer or NULL for edit validation.
+#' @return NULL when valid, otherwise a user-facing error message.
+validate_student_values <- function(first, last, asu, email, team,
+                                    event_id = NULL,
+                                    exclude_student_id = NULL) {
+  values <- lapply(list(first, last, asu, email, team), function(value) {
+    if (is.null(value) || is.na(value)) "" else trimws(as.character(value))
+  })
+  first <- values[[1]]
+  last <- values[[2]]
+  asu <- values[[3]]
+  email <- values[[4]]
+  team <- values[[5]]
+
+  if (!nzchar(first) || !nzchar(last)) {
+    return("First name and last name are required.")
+  }
+  if (nchar(first) > 100L || nchar(last) > 100L) {
+    return("Names must be 100 characters or fewer.")
+  }
+  if (nchar(asu) > 100L) return("ASU ID must be 100 characters or fewer.")
+  if (nchar(email) > 254L || !valid_email_address(email)) {
+    return("Enter a valid email address.")
+  }
+  if (nchar(team) > 100L) return("Team must be 100 characters or fewer.")
+
+  if (!is.null(event_id) && nzchar(asu) && asu_id_exists(
+    event_id = event_id, asu_id = asu,
+    exclude_student_id = exclude_student_id
+  )) {
+    return("That ASU ID is already registered for this event.")
+  }
+  NULL
+}
+
 #' Students module server
 #'
 #' @param id Character. The module namespace ID.
 #' @param active_event A `reactiveVal(NULL)` holding the currently active
 #'   event row (one-row data.frame) or NULL.
+#' @param data_version Shared reactive counter used to invalidate module caches.
 #' @return NULL (invisible). Side effects only.
-mod_students_server <- function(id, active_event) {
+mod_students_server <- function(id, active_event, data_version = NULL) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
 
@@ -84,14 +128,37 @@ mod_students_server <- function(id, active_event) {
 
     refresh <- function() {
       refresh_trigger(isolate(refresh_trigger()) + 1L)
+      if (!is.null(data_version)) {
+        data_version(isolate(data_version()) + 1L)
+      }
     }
 
     students_data <- shiny::reactive({
       refresh_trigger()
+      if (!is.null(data_version)) data_version()
       evt <- active_event()
       if (is.null(evt)) return(data.frame())
       get_students_for_event(event_id = evt$id)
     })
+
+    #' Validate student form values before a write
+    #'
+    #' @param first Character. First name.
+    #' @param last Character. Last name.
+    #' @param asu Character. Optional ASU ID.
+    #' @param email Character. Optional email.
+    #' @param team Character. Optional team.
+    #' @param exclude_student_id Integer or NULL for edit validation.
+    #' @return NULL when valid, otherwise a user-facing error message.
+    validate_student_form <- function(first, last, asu, email, team,
+                                      exclude_student_id = NULL) {
+      evt <- active_event()
+      validate_student_values(
+        first, last, asu, email, team,
+        event_id = if (is.null(evt)) NULL else evt$id,
+        exclude_student_id = exclude_student_id
+      )
+    }
 
     # =========================================================================
     # No-event guard
@@ -200,7 +267,7 @@ mod_students_server <- function(id, active_event) {
 
       DT::datatable(
         display,
-        escape    = FALSE,
+        escape    = c(1, 2, 3, 4, 5, 8),
         rownames  = FALSE,
         selection = "none",
         filter    = "top",
@@ -317,6 +384,12 @@ mod_students_server <- function(id, active_event) {
       email <- trimws(input$add_email)
       team  <- trimws(input$add_team)
 
+      validation_error <- validate_student_form(first, last, asu, email, team)
+      if (!is.null(validation_error)) {
+        shiny::showNotification(validation_error, type = "error")
+        return()
+      }
+
       new_id <- create_student(
         event_id = evt$id, first_name = first, last_name = last,
         asu_id = if (nchar(asu)   > 0) asu   else NULL,
@@ -403,6 +476,14 @@ mod_students_server <- function(id, active_event) {
       asu   <- trimws(input$edit_asu_id)
       email <- trimws(input$edit_email)
       team  <- trimws(input$edit_team)
+
+      validation_error <- validate_student_form(
+        first, last, asu, email, team, exclude_student_id = sid
+      )
+      if (!is.null(validation_error)) {
+        shiny::showNotification(validation_error, type = "error")
+        return()
+      }
 
       ok <- update_student(
         student_id = sid, first_name = first, last_name = last,
@@ -567,14 +648,24 @@ mod_students_server <- function(id, active_event) {
 
       tryCatch({
         file_path <- input$csv_file$datapath
-        file_ext  <- tools::file_ext(input$csv_file$name)
+        file_ext  <- tolower(tools::file_ext(input$csv_file$name))
         mime_type <- input$csv_file$type
+        file_size <- input$csv_file$size
+        allowed_mime <- c(
+          "text/csv", "text/comma-separated-values", "application/csv",
+          "application/vnd.ms-excel", "application/octet-stream", ""
+        )
 
-        if (!(file_ext %in% c("csv", "CSV")) &&
-            !(mime_type %in% c("text/csv", "text/comma-separated-values",
-                               "application/vnd.ms-excel"))) {
+        if (!identical(file_ext, "csv") || !(mime_type %in% allowed_mime)) {
           shiny::showNotification(
-            "Please upload a .csv file.", type = "error"
+            "The upload must be a valid CSV file.", type = "error"
+          )
+          csv_preview_data(NULL)
+          return()
+        }
+        if (is.null(file_size) || is.na(file_size) || file_size > 5 * 1024^2) {
+          shiny::showNotification(
+            "CSV files must be 5 MB or smaller.", type = "error"
           )
           csv_preview_data(NULL)
           return()

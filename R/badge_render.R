@@ -6,6 +6,43 @@
 # Last Modified: May 2026
 # =============================================================================
 
+#' Normalize a numeric badge setting to a bounded scalar
+#'
+#' @param value Candidate setting value.
+#' @param default Numeric fallback.
+#' @param minimum Numeric lower bound.
+#' @param maximum Numeric upper bound.
+#' @return A finite numeric scalar within the requested bounds.
+safe_badge_number <- function(value, default, minimum, maximum) {
+  parsed <- suppressWarnings(as.numeric(value)[1])
+  if (length(parsed) == 0L || is.na(parsed) || !is.finite(parsed)) {
+    parsed <- default
+  }
+  min(max(parsed, minimum), maximum)
+}
+
+#' Accept a six-digit CSS hex color or use a safe fallback
+#'
+#' @param value Candidate color.
+#' @param default Valid fallback color.
+#' @return Character CSS color.
+safe_badge_color <- function(value, default = "#000000") {
+  candidate <- as.character(value)[1]
+  if (length(candidate) == 0L || is.na(candidate) ||
+      !grepl("^#[A-Fa-f0-9]{6}$", candidate)) default else candidate
+}
+
+#' Restrict a badge font to the designer's supported families
+#'
+#' @param value Candidate font family.
+#' @return Character safe font family.
+safe_badge_font <- function(value) {
+  supported <- c("Inter", "Georgia", "Courier New", "Arial", "Times New Roman")
+  candidate <- as.character(value)[1]
+  if (length(candidate) == 0L || is.na(candidate) ||
+      !candidate %in% supported) "Inter" else candidate
+}
+
 #' Resolve a field's content_source to a display string
 #'
 #' @param field A list with content_source, manual_text, etc.
@@ -59,20 +96,21 @@ overflow_css <- function(overflow, font_size) {
 render_single_badge <- function(student, template, width_px = 500L,
                                 height_px = 315L, edit_mode = FALSE) {
   tryCatch({
-    bg <- if (!is.null(template$background_color)) template$background_color
-          else "#FFFFFF"
+    bg <- safe_badge_color(template$background_color, "#FFFFFF")
     event_name <- if (!is.null(template$event_name)) template$event_name else ""
     fields <- if (!is.null(template$fields)) template$fields else list()
 
     parts <- character(0)
 
     # -- Logo ------------------------------------------------------------------
-    if (!is.null(template$logo_base64) && !is.na(template$logo_base64) &&
-        nchar(template$logo_base64) > 0) {
-      logo_w   <- if (!is.null(template$logo_size_pct)) template$logo_size_pct
-                  else 20
-      logo_x   <- if (!is.null(template$logo_x_pct)) template$logo_x_pct else 3
-      logo_y   <- if (!is.null(template$logo_y_pct)) template$logo_y_pct else 3
+    logo_data <- template$logo_base64
+    if (is.character(logo_data) && length(logo_data) == 1L &&
+        !is.na(logo_data) && grepl(
+          "^data:image/(png|jpeg|gif);base64,[A-Za-z0-9+/=]+$", logo_data
+        )) {
+      logo_w <- safe_badge_number(template$logo_size_pct, 20, 5, 60)
+      logo_x <- safe_badge_number(template$logo_x_pct, 3, 0, 100)
+      logo_y <- safe_badge_number(template$logo_y_pct, 3, 0, 100)
       is_edit <- isTRUE(edit_mode)
       drag_attr <- if (is_edit) {
         ' id="drag_logo" class="draggable-field" data-field-id="logo"'
@@ -82,7 +120,7 @@ render_single_badge <- function(student, template, width_px = 500L,
       parts <- c(parts, paste0(
         '<div', drag_attr, ' style="position:absolute; left:', logo_x,
         '%; top:', logo_y, '%; cursor:', cursor_css, ';">',
-        '<img src="', template$logo_base64,
+        '<img src="', logo_data,
         '" style="width:', logo_w, '%; max-width:', logo_w,
         '%; height:auto;', img_pe, '" />',
         '</div>'
@@ -95,13 +133,14 @@ render_single_badge <- function(student, template, width_px = 500L,
       text_val <- resolve_field_value(f, student, event_name)
       if (is.null(text_val)) next
 
-      fid       <- if (!is.null(f$id)) f$id else "field"
-      font      <- if (!is.null(f$font)) f$font else "Inter"
-      font_size <- if (!is.null(f$font_size)) f$font_size else 14
+      fid <- if (!is.null(f$id)) f$id else "field"
+      fid <- gsub("[^A-Za-z0-9_-]", "_", as.character(fid)[1])
+      font <- safe_badge_font(f$font)
+      font_size <- safe_badge_number(f$font_size, 14, 6, 48)
       bold      <- if (isTRUE(f$bold)) "bold" else "normal"
-      color     <- if (!is.null(f$color)) f$color else "#000000"
-      x_pct     <- if (!is.null(f$x_pct)) f$x_pct else 5
-      y_pct     <- if (!is.null(f$y_pct)) f$y_pct else 20
+      color <- safe_badge_color(f$color, "#000000")
+      x_pct <- safe_badge_number(f$x_pct, 5, 0, 100)
+      y_pct <- safe_badge_number(f$y_pct, 20, 0, 100)
       overflow  <- if (!is.null(f$overflow)) f$overflow else "Shrink to fit"
 
       ov_css <- overflow_css(overflow, font_size)
@@ -130,23 +169,20 @@ render_single_badge <- function(student, template, width_px = 500L,
     }
 
     # -- QR code ---------------------------------------------------------------
-    qr_size_pct <- if (!is.null(template$qr_size_pct)) template$qr_size_pct
-                   else 25
-    qr_x <- if (!is.null(template$qr_x_pct)) template$qr_x_pct else 72
-    qr_y <- if (!is.null(template$qr_y_pct)) template$qr_y_pct else 55
+    qr_size_pct <- safe_badge_number(template$qr_size_pct, 25, 10, 50)
+    qr_x <- safe_badge_number(template$qr_x_pct, 72, 0, 100)
+    qr_y <- safe_badge_number(template$qr_y_pct, 55, 0, 100)
 
-    # Build QR data from field values
-    qr_data <- list()
-    for (f in fields) {
-      if (!isTRUE(f$enabled)) next
-      val <- resolve_field_value(f, student, event_name)
-      if (!is.null(val)) {
-        key <- if (!is.null(f$id)) f$id else "f"
-        short_key <- sub("field", "f", key)
-        qr_data[[short_key]] <- val
-      }
+    # The printed QR must contain the same value used by check-in lookup.
+    qr_string <- if (
+      "custom_qr_code" %in% names(student) &&
+      !is.na(student$custom_qr_code[1]) &&
+      nzchar(student$custom_qr_code[1])
+    ) {
+      as.character(student$custom_qr_code[1])
+    } else {
+      "ASUEVENT-PREVIEW"
     }
-    qr_string <- jsonlite::toJSON(qr_data, auto_unbox = TRUE)
 
     qr_base64 <- generate_qr_png_base64(as.character(qr_string), size = 200L)
     if (!is.na(qr_base64) && nchar(qr_base64) > 0) {
@@ -193,13 +229,29 @@ render_single_badge <- function(student, template, width_px = 500L,
 #' @param students A data.frame with all students to print.
 #' @param template A list containing badge layout settings.
 #' @return Character. A complete HTML document string ready for printing.
-#' @details Avery 5395: 2 columns x 4 rows per page, each badge ~3.375 x 2.125"
+#' @details Supports the real Avery 5395 eight-up layout and an optional
+#'   credit-card ten-up layout selected through `template$print_stock`.
 render_print_sheet <- function(students, template) {
   tryCatch({
-    badge_w_in  <- 3.375
-    badge_h_in  <- 2.125
-    cols        <- 2L
-    rows_per_pg <- 4L
+    stock <- if (!is.null(template$print_stock)) template$print_stock
+             else "avery_5395"
+    stock_config <- switch(
+      stock,
+      "credit_card_10up" = list(
+        width = 3.375, height = 2.125, cols = 2L, rows = 5L,
+        margin_vertical = 0.1875, margin_horizontal = 0.875,
+        label = "Credit-card 10-up"
+      ),
+      list(
+        width = 3.375, height = 2.333333, cols = 2L, rows = 4L,
+        margin_vertical = 0.833334, margin_horizontal = 0.875,
+        label = "Avery 5395"
+      )
+    )
+    badge_w_in  <- stock_config$width
+    badge_h_in  <- stock_config$height
+    cols        <- stock_config$cols
+    rows_per_pg <- stock_config$rows
     per_page    <- cols * rows_per_pg
 
     badge_htmls <- vapply(seq_len(nrow(students)), function(i) {
@@ -253,11 +305,12 @@ render_print_sheet <- function(students, template) {
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Badge Print Sheet</title>
+<title>', htmltools::htmlEscape(stock_config$label), ' Badge Print Sheet</title>
 <style>
   @page {
     size: letter;
-    margin: 0.5in 0.75in;
+    margin: ', stock_config$margin_vertical, 'in ',
+      stock_config$margin_horizontal, 'in;
   }
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -269,7 +322,7 @@ render_print_sheet <- function(students, template) {
     width: 100%;
     display: flex;
     justify-content: center;
-    padding-top: 0.25in;
+    padding: 0;
   }
   .badge-table {
     border-collapse: collapse;
@@ -277,6 +330,10 @@ render_print_sheet <- function(students, template) {
   .badge-cell {
     padding: 0;
     vertical-align: top;
+  }
+  .badge-cell .badge-single {
+    border: none !important;
+    border-radius: 0 !important;
   }
   @media screen {
     body { background: #e0e0e0; padding: 20px; }
